@@ -22,7 +22,34 @@ pub enum Hello {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<Parent>,
     },
-    Control,
+    /// The app. Apps before 3.4 say no version.
+    Control {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
+}
+
+impl Hello {
+    /// The app's hello, with this program's version.
+    pub fn control() -> Hello {
+        Hello::Control {
+            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        }
+    }
+}
+
+/// Whether version `a` comes before version `b`, as in `3.3.0` before `3.10.0`, and
+/// `3.4.0-rc.1` before `3.4.0`.
+pub(crate) fn older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> (Vec<u64>, bool) {
+        let (core, pre) = v
+            .split_once('-')
+            .map_or((v, false), |(core, _)| (core, true));
+        let numbers = core.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+        // A release comes after its prereleases.
+        (numbers, !pre)
+    };
+    parts(a) < parts(b)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -240,5 +267,33 @@ mod tests {
             serde_json::to_string(&Response::Stopping).unwrap(),
             r#"{"response":"stopping"}"#
         );
+    }
+
+    #[test]
+    fn app_hellos_work_across_versions() {
+        // An app before 3.4 says no version.
+        let old = serde_json::from_str::<Hello>(r#"{"kind":"control"}"#).unwrap();
+        assert_eq!(old, Hello::Control { version: None });
+        // A daemon before 3.4, whose `Control` had no fields, still takes the new hello.
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "camelCase")]
+        enum OldHello {
+            Control,
+        }
+        let line = serde_json::to_string(&Hello::control()).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<OldHello>(&line).unwrap(),
+            OldHello::Control
+        ));
+    }
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert!(older("3.3.0", "3.4.0"));
+        assert!(older("3.9.0", "3.10.0"));
+        assert!(!older("3.4.0", "3.4.0"));
+        assert!(!older("3.10.0", "3.9.1"));
+        assert!(older("3.4.0-rc.1", "3.4.0"));
+        assert!(!older("3.4.0", "3.3.9-rc.1"));
     }
 }

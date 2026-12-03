@@ -22,7 +22,7 @@ use xolkit_core::{
 
 use crate::gateway::{Gateway, Notice};
 use crate::ipc;
-use crate::protocol::{Event, Hello, Parent, Request, Response, SessionStatus, Status, now};
+use crate::protocol::{Event, Hello, Parent, Request, Response, SessionStatus, Status, now, older};
 use crate::session::{SEPARATOR, Session};
 
 /// Most files of one plugin the watcher looks at.
@@ -622,7 +622,7 @@ impl Daemon {
                 self.serve_session((reader, send), agent, pid, cwd, parent, handshake)
                     .await
             }
-            Hello::Control => {
+            Hello::Control { version } => {
                 // Counted under the sessions' lock, as sessions register, so a daemon that has
                 // decided to stop starts no more work for the app either.
                 let refused = {
@@ -654,7 +654,7 @@ impl Daemon {
                     send.flush().await?;
                     return Ok(());
                 }
-                let result = self.serve_control(reader, send).await;
+                let result = self.serve_control(reader, send, version).await;
                 // Active until the last moment the app was there, before it stops counting.
                 *self.last_active.lock().unwrap() = Instant::now();
                 self.controls.fetch_sub(1, Ordering::SeqCst);
@@ -823,7 +823,12 @@ impl Daemon {
         self: &Arc<Self>,
         mut reader: BufReader<ReadHalf<Stream>>,
         mut writer: WriteHalf<Stream>,
+        app_version: Option<String>,
     ) -> Result<()> {
+        let ours = env!("CARGO_PKG_VERSION");
+        // An app older than the daemon would save settings without what it doesn't know, such
+        // as settings added since, and so erase them.
+        let older_app = app_version.is_none_or(|v| older(&v, ours));
         let mut line = String::new();
         loop {
             line.clear();
@@ -835,6 +840,12 @@ impl Daemon {
                 return Ok(());
             }
             let response = match serde_json::from_str::<Request>(&line) {
+                Ok(request) if older_app && saves_settings(&request) => Response::Error {
+                    message: format!(
+                        "this xolkit window is older than the daemon ({ours}) and would erase \
+                         settings it doesn't know; close it and open xolkit again"
+                    ),
+                },
                 Ok(request) => self.handle(request).await,
                 Err(e) => Response::Error {
                     message: format!("not a request: {e}"),
@@ -862,6 +873,17 @@ impl Daemon {
         }
         idle
     }
+}
+
+/// Whether the request saves the settings.
+fn saves_settings(request: &Request) -> bool {
+    let actions = match request {
+        Request::Execute { actions } | Request::SaveServer { actions, .. } => actions,
+        _ => return false,
+    };
+    actions
+        .iter()
+        .any(|action| matches!(action, xolkit_core::Action::SaveSettings { .. }))
 }
 
 /// Whether the process `pid` still runs, and isn't a zombie. Elsewhere than on Unix the daemon

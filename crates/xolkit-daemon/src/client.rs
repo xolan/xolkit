@@ -9,7 +9,7 @@ use interprocess::local_socket::Stream;
 use xolkit_core::{Action, Env};
 
 use crate::ipc;
-use crate::protocol::{Hello, Request, Response, Status};
+use crate::protocol::{Hello, Request, Response, Status, older};
 
 /// How many times a request goes to a daemon that says it is stopping before giving up.
 const STOPPING_RETRIES: usize = 5;
@@ -20,12 +20,6 @@ pub struct Client {
     connection: Option<Stream>,
     /// Whether the daemon behind `connection` is known not to be older than this program.
     current: bool,
-}
-
-/// Whether version `a` comes before version `b`, as in `3.3.0` before `3.10.0`.
-fn older(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> Vec<u64> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
-    parts(a) < parts(b)
 }
 
 impl Client {
@@ -43,7 +37,7 @@ impl Client {
     fn connect(&mut self) -> Result<&Stream> {
         if self.connection.is_none() {
             let mut stream = ipc::connect_or_start_blocking(&self.env, &self.exe)?;
-            let hello = serde_json::to_string(&Hello::Control)? + "\n";
+            let hello = serde_json::to_string(&Hello::control())? + "\n";
             stream.write_all(hello.as_bytes())?;
             self.connection = Some(stream);
             self.current = false;
@@ -182,16 +176,5 @@ impl Client {
     /// Drops the connection, so the daemon can count the app as gone.
     pub fn disconnect(&mut self) {
         self.connection = None;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn versions_compare_by_number() {
-        assert!(super::older("3.3.0", "3.4.0"));
-        assert!(super::older("3.9.0", "3.10.0"));
-        assert!(!super::older("3.4.0", "3.4.0"));
-        assert!(!super::older("3.10.0", "3.9.1"));
     }
 }

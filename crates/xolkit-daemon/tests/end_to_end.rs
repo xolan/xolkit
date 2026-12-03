@@ -325,7 +325,7 @@ async fn serves_an_agent_session() {
     .await
     .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let control = serde_json::to_string(&Hello::Control).unwrap();
+    let control = serde_json::to_string(&Hello::control()).unwrap();
     late.write_all(format!("{control}\n{{\"request\":\"status\"}}\n").as_bytes())
         .await
         .unwrap();

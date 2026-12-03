@@ -527,9 +527,16 @@ impl Shelf {
         }
         for (name, item) in &shared.skills {
             if item.auto {
-                lines.push(format!(
-                    "Skill {name}: agents load it in every session, whatever you ask"
-                ));
+                // Your copy is the one that loads; say so when it isn't the sharer's.
+                let theirs = (!item.source.is_empty()).then_some(item.source.as_str());
+                let yours = library.lock.skills.get(name).map(|pin| pin.source.as_str());
+                lines.push(match library.skill(name) {
+                    Some(_) if yours != theirs => format!(
+                        "Skill {name}: your own copy, not the sharer's, loads in every session, \
+                         whatever you ask"
+                    ),
+                    _ => format!("Skill {name}: agents load it in every session, whatever you ask"),
+                });
             }
             lines.push(if library.skill(name).is_some() {
                 format!("Skill {name}: installed already")
