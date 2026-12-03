@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use interprocess::local_socket::Stream;
-use xolkit_core::{Action, Env};
+use xolkit_core::{Action, Env, SETTINGS_SCHEMA};
 
 use crate::ipc;
 use crate::protocol::{Hello, Request, Response, Status};
@@ -18,6 +18,8 @@ pub struct Client {
     env: Env,
     exe: PathBuf,
     connection: Option<Stream>,
+    /// Whether the daemon behind `connection` is known not to be older than this program.
+    current: bool,
 }
 
 impl Client {
@@ -28,15 +30,17 @@ impl Client {
             env,
             exe: exe.to_path_buf(),
             connection: None,
+            current: false,
         }
     }
 
     fn connect(&mut self) -> Result<&Stream> {
         if self.connection.is_none() {
             let mut stream = ipc::connect_or_start_blocking(&self.env, &self.exe)?;
-            let hello = serde_json::to_string(&Hello::Control)? + "\n";
+            let hello = serde_json::to_string(&Hello::control())? + "\n";
             stream.write_all(hello.as_bytes())?;
             self.connection = Some(stream);
+            self.current = false;
         }
         Ok(self.connection.as_ref().expect("just connected"))
     }
@@ -54,6 +58,10 @@ impl Client {
                 Response::Stopping => {
                     self.connection = None;
                     std::thread::sleep(Duration::from_millis(200));
+                    // Another daemon answers next, perhaps an older one.
+                    if request.saves_settings() {
+                        self.check_version()?;
+                    }
                 }
                 response => return Ok(response),
             }
@@ -82,6 +90,10 @@ impl Client {
         if !read_only && self.connection.is_some() && self.send(&Request::Status).is_err() {
             self.connection = None;
         }
+        // Only settings can carry what an older daemon would drop.
+        if request.saves_settings() {
+            self.check_version()?;
+        }
         let had_connection = self.connection.is_some();
         match self.send(request) {
             Ok(response) => Ok(response),
@@ -94,6 +106,34 @@ impl Client {
                 Err(e)
             }
         }
+    }
+
+    /// Refuses to save settings through a daemon of an older settings schema, still running for
+    /// agent sessions after an upgrade: it would drop what it doesn't know and answer that all
+    /// went well. A newer daemon is let be: going back to an older app loses what it doesn't
+    /// know either way.
+    fn check_version(&mut self) -> Result<()> {
+        if self.connection.is_some() && self.current {
+            return Ok(());
+        }
+        let (version, schema) = match self.send(&Request::Status) {
+            Ok(Response::Status(status)) => (status.version, status.schema),
+            Ok(_) => ("of unknown version".to_owned(), 0),
+            Err(e) => {
+                self.connection = None;
+                return Err(e);
+            }
+        };
+        let ours = env!("CARGO_PKG_VERSION");
+        if schema < SETTINGS_SCHEMA {
+            self.connection = None;
+            bail!(
+                "the xolkit daemon running ({version}) is older than the app ({ours}) and \
+                 would not keep this change; restart it under Connections, then try again"
+            );
+        }
+        self.current = true;
+        Ok(())
     }
 
     /// Sends a request that answers `Ok` or an error.
@@ -137,5 +177,59 @@ impl Client {
     /// Drops the connection, so the daemon can count the app as gone.
     pub fn disconnect(&mut self) {
         self.connection = None;
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    /// A daemon from before 3.4 answers status without a schema: a settings save never reaches
+    /// it, and other changes still do.
+    #[test]
+    fn saves_no_settings_through_an_older_daemon() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::at(home.path());
+        std::fs::create_dir_all(env.run_dir()).unwrap();
+        let listener = UnixListener::bind(env.run_dir().join("daemon.sock")).unwrap();
+        // Hands back the first change it is sent.
+        let old_daemon = std::thread::spawn(move || {
+            // The client connects again after a refusal: one connection after another.
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut writer = stream.try_clone().unwrap();
+                for line in BufReader::new(stream).lines().skip(1) {
+                    let request: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+                    let answer = if request["request"] == "status" {
+                        r#"{"response":"status","pid":1,"version":"3.3.0","started":0,"idleMinutes":10,"sessions":[],"servers":[],"events":[]}"#
+                    } else {
+                        r#"{"response":"ok"}"#
+                    };
+                    writeln!(writer, "{answer}").unwrap();
+                    if request["request"] == "execute" {
+                        return request;
+                    }
+                }
+            }
+            unreachable!("the client stopped connecting")
+        });
+        let mut client = Client::new(env, Path::new("/bin/false"));
+        let save = vec![Action::SaveSettings {
+            settings: Box::default(),
+        }];
+        let refused = client.execute(save).unwrap_err().to_string();
+        assert!(
+            refused.contains("restart it under Connections"),
+            "{refused}"
+        );
+        let remove = Action::Remove {
+            path: home.path().join("gone"),
+        };
+        client.execute(vec![remove.clone()]).unwrap();
+        let first = old_daemon.join().unwrap();
+        assert_eq!(first["actions"], serde_json::json!([remove]));
     }
 }

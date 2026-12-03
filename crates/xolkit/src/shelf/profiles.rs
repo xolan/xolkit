@@ -17,8 +17,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use xolkit_core::{
-    Agent, Downloads, Kind, Profile, Shared, decode_code, encode_code, export_file, fetch_import,
-    import_steps, native_changes, native_steps, read_export,
+    Agent, Downloads, Kind, Library, Pin, Profile, Shared, SkillCopy, decode_code, encode_code,
+    export_file, fetch_import, import_steps, native_changes, native_steps, read_export, skill_copy,
 };
 
 use super::{Page, Selection, Shelf, cell, count, divider, list_body, matches, section};
@@ -45,6 +45,26 @@ struct Incoming {
     shared: Shared,
     /// Where a `.xolkit` file's local skills were unpacked.
     staged: Option<PathBuf>,
+    /// The profile's skills as installed when the preview was shown.
+    seen: Vec<SkillState>,
+}
+
+/// A skill of a shared profile as installed here: whether it is, and where it came from.
+type SkillState = (String, bool, Option<Pin>);
+
+fn skill_states(library: &Library, shared: &Shared) -> Vec<SkillState> {
+    shared
+        .skills
+        .keys()
+        .map(|name| {
+            let installed = library.skill(name).is_some();
+            (
+                name.clone(),
+                installed,
+                library.lock.skills.get(name).cloned(),
+            )
+        })
+        .collect()
 }
 
 impl Shelf {
@@ -311,6 +331,28 @@ impl Shelf {
         );
     }
 
+    /// What a share says about its always-on skills: versions before 3.4 import them as
+    /// ordinary skills, without a word.
+    /// `with_local` for a file, which carries the skills that exist only on this computer.
+    fn auto_note(shared: &Shared, with_local: bool) -> String {
+        let auto: Vec<&str> = shared
+            .skills
+            .iter()
+            .filter(|(_, item)| item.auto && (with_local || !item.is_local()))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let (verb, them) = match auto.len() {
+            0 => return String::new(),
+            1 => ("loads", "it as an ordinary skill"),
+            _ => ("load", "them as ordinary skills"),
+        };
+        format!(
+            " {} {verb} in every session only for people on xolkit 3.4 or later; older versions \
+             import {them}.",
+            auto.join(", ")
+        )
+    }
+
     /// Copies the profile's code to the clipboard.
     fn copy_code(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let shared = Shared::from_profile(&self.library, &self.settings().profiles[ix]);
@@ -318,14 +360,14 @@ impl Shelf {
         cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
         let local = shared.local_skills();
         let message = if local.is_empty() {
-            format!("Copied the code ({} characters)", code.len())
+            format!("Copied the code ({} characters).", code.len())
         } else {
             format!(
                 "Copied the code. It leaves out {}, which exist only on this computer; export a \
                  file to share those.",
                 local.join(", ")
             )
-        };
+        } + &Self::auto_note(&shared, false);
         window.push_notification(Notification::success(message), cx);
     }
 
@@ -334,7 +376,8 @@ impl Shelf {
         let shared = Shared::from_profile(&self.library, &self.settings().profiles[ix]);
         let link = format!("xolkit://import/{}", encode_code(&shared));
         cx.write_to_clipboard(ClipboardItem::new_string(link));
-        window.push_notification(Notification::success("Copied the link"), cx);
+        let message = format!("Copied the link.{}", Self::auto_note(&shared, false));
+        window.push_notification(Notification::success(message), cx);
     }
 
     /// Saves the profile as a `.xolkit` file, with its local-only skills.
@@ -344,6 +387,7 @@ impl Shelf {
         let library = self.library.clone();
         let dir = std::env::home_dir().unwrap_or_default();
         let file_name = format!("{}.xolkit", profile.name.replace(['/', '\\'], "-"));
+        let note = Self::auto_note(&shared, true);
         let path = cx.prompt_for_new_path(&dir, Some(&file_name));
         cx.spawn_in(window, async move |_, cx| {
             let Ok(Ok(Some(path))) = path.await else {
@@ -357,7 +401,7 @@ impl Shelf {
                 .await;
             cx.update(|window, cx| match result {
                 Ok(()) => window.push_notification(
-                    Notification::success(format!("Saved {}", path.display())),
+                    Notification::success(format!("Saved {}.{note}", path.display())),
                     cx,
                 ),
                 Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
@@ -380,6 +424,7 @@ impl Shelf {
                     Incoming {
                         shared,
                         staged: None,
+                        seen: Vec::new(),
                     },
                     window,
                     cx,
@@ -417,7 +462,11 @@ impl Shelf {
                         match decode_code(&code) {
                             Ok(shared) => {
                                 // After this dialog closes.
-                                let incoming = Incoming { shared, staged: None };
+                                let incoming = Incoming {
+                                    shared,
+                                    staged: None,
+                                    seen: Vec::new(),
+                                };
                                 let shelf = shelf.clone();
                                 window.defer(cx, move |window, cx| {
                                     shelf.update(cx, |shelf, cx| {
@@ -466,6 +515,7 @@ impl Shelf {
                     Incoming {
                         shared,
                         staged: Some(staged),
+                        seen: Vec::new(),
                     },
                     window,
                     cx,
@@ -479,8 +529,11 @@ impl Shelf {
 
     /// Shows what importing a profile installs, from where, then downloads and imports it.
     fn preview_import(&mut self, incoming: Incoming, window: &mut Window, cx: &mut Context<Self>) {
+        // What is on disk now, as confirming checks it against that.
+        let library = &Library::load(&self.env).unwrap_or_else(|_| self.library.clone());
+        let mut incoming = incoming;
+        incoming.seen = skill_states(library, &incoming.shared);
         let shared = &incoming.shared;
-        let library = &self.library;
         // Everything that would run or install, in full: servers first, as they run commands,
         // then plugins, which can bring hooks and servers of their own, then skills. The list
         // scrolls. Every value the sharer typed is quoted, so none can pass for another line.
@@ -525,27 +578,63 @@ impl Shelf {
                 )
             });
         }
-        for (name, item) in &shared.skills {
-            lines.push(if library.skill(name).is_some() {
-                format!("Skill {name}: installed already")
-            } else if item.is_local() {
-                match incoming.staged {
-                    Some(_) => format!("Skill {name}: from the file"),
-                    None => format!(
-                        "Skill {name}: not in the code; it exists only on the sharer's computer"
-                    ),
-                }
+        let place = |source: &str, folder: &str| {
+            if folder.is_empty() {
+                quoted(source)
             } else {
-                let place = if item.folder.is_empty() {
-                    item.source.clone()
-                } else {
-                    format!("{}/{}", item.source, item.folder)
-                };
-                format!(
+                quoted(&format!("{source}/{folder}"))
+            }
+        };
+        for (name, item) in &shared.skills {
+            let copy = skill_copy(library, name, item, incoming.staged.is_some());
+            if item.auto {
+                let always = "loads in every session, whatever you ask";
+                match &copy {
+                    SkillCopy::Missing => {}
+                    SkillCopy::Yours(pin) => {
+                        let origin = match pin {
+                            Some(pin) => {
+                                let commit: String = pin.commit.chars().take(12).collect();
+                                format!("from {} at {commit}", place(&pin.source, &pin.folder))
+                            }
+                            None => "added from your disk".to_owned(),
+                        };
+                        lines.push(format!(
+                            "Skill {name}: your own copy ({origin}), not the sharer's, {always}"
+                        ));
+                    }
+                    SkillCopy::OtherCommit(commit) => lines.push(format!(
+                        "Skill {name}: your copy of {} at {commit}, not the sharer's at {}, \
+                         {always}",
+                        place(&item.source, &item.folder),
+                        item.commit
+                    )),
+                    SkillCopy::Same => lines.push(format!(
+                        "Skill {name}: your copy of {} at {}, the sharer's, {always}",
+                        place(&item.source, &item.folder),
+                        item.commit
+                    )),
+                    SkillCopy::Theirs => lines.push(format!(
+                        "Skill {name}: the agents it is on for load it in every session, \
+                         whatever you ask"
+                    )),
+                }
+            }
+            lines.push(match copy {
+                SkillCopy::Same | SkillCopy::OtherCommit(_) | SkillCopy::Yours(_) => {
+                    format!("Skill {name}: installed already")
+                }
+                SkillCopy::Missing => {
+                    format!(
+                        "Skill {name}: not in the code; it exists only on the sharer's computer"
+                    )
+                }
+                SkillCopy::Theirs if item.is_local() => format!("Skill {name}: from the file"),
+                SkillCopy::Theirs => format!(
                     "Skill {name}: download {} at {}",
-                    quoted(&place),
+                    place(&item.source, &item.folder),
                     item.commit
-                )
+                ),
             });
         }
 
@@ -588,7 +677,6 @@ impl Shelf {
 
     fn import(&mut self, incoming: Incoming, window: &mut Window, cx: &mut Context<Self>) {
         let env = self.env.clone();
-        let library = self.library.clone();
         let access = self.settings().github;
         let client = settings::client(cx);
         self.busy = true;
@@ -597,20 +685,32 @@ impl Shelf {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let token = settings::github_token(access, &env).ok().flatten();
-                    let downloads: Downloads =
-                        fetch_import(&env, &library, &incoming.shared, token.as_deref())?;
-                    let steps = import_steps(
-                        &env,
-                        &library,
-                        &incoming.shared,
-                        &downloads,
-                        incoming.staged.as_deref(),
-                    );
-                    let result = steps.and_then(|steps| settings::execute(&client, steps));
-                    if result.is_err() {
-                        downloads.discard();
-                    }
+                    let result = (|| {
+                        // What is installed now, not when the preview was drawn: if a skill it
+                        // reuses changed since, the import would turn on a copy not shown.
+                        let library = Library::load(&env)?;
+                        anyhow::ensure!(
+                            skill_states(&library, &incoming.shared) == incoming.seen,
+                            "your skills changed since the preview; open the import again to \
+                             see what it would do now"
+                        );
+                        let token = settings::github_token(access, &env).ok().flatten();
+                        let downloads: Downloads =
+                            fetch_import(&env, &library, &incoming.shared, token.as_deref())?;
+                        let steps = import_steps(
+                            &env,
+                            &library,
+                            &incoming.shared,
+                            &downloads,
+                            incoming.staged.as_deref(),
+                        );
+                        let result = steps.and_then(|steps| settings::execute(&client, steps));
+                        if result.is_err() {
+                            downloads.discard();
+                        }
+                        result
+                    })();
+                    // Whatever happened: the file's skills are installed or not needed.
                     if let Some(staged) = &incoming.staged {
                         let _ = std::fs::remove_dir_all(staged);
                     }

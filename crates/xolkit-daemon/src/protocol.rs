@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use xolkit_core::{Action, Agent};
+use xolkit_core::{Action, Agent, SETTINGS_SCHEMA};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -22,7 +22,46 @@ pub enum Hello {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<Parent>,
     },
-    Control,
+    /// The app, with the settings schema it knows. Apps before 3.4 say none.
+    Control {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schema: Option<u32>,
+    },
+}
+
+impl Hello {
+    /// The app's hello, with this program's settings schema.
+    pub fn control() -> Hello {
+        Hello::Control {
+            schema: Some(SETTINGS_SCHEMA),
+        }
+    }
+}
+
+impl Request {
+    /// Whether the request saves the settings, which a daemon or app of an older settings
+    /// schema would not fully know.
+    pub(crate) fn saves_settings(&self) -> bool {
+        fn any(actions: &[Action]) -> bool {
+            actions.iter().any(|action| match action {
+                Action::SaveSettings { .. } => true,
+                Action::ReplaceDir { steps, .. } => any(steps),
+                _ => false,
+            })
+        }
+        // Every request by name, so a new one that carries actions can't slip past.
+        match self {
+            Request::Execute { actions } | Request::SaveServer { actions, .. } => any(actions),
+            Request::Status
+            | Request::SetSecret { .. }
+            | Request::RestartServer { .. }
+            | Request::StopServer { .. }
+            | Request::SignIn { .. }
+            | Request::SignOut { .. }
+            | Request::Disconnect { .. }
+            | Request::Shutdown => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,6 +145,9 @@ pub enum Response {
 pub struct Status {
     pub pid: u32,
     pub version: String,
+    /// The settings schema it knows; `0` from a daemon before 3.4.
+    #[serde(default)]
+    pub schema: u32,
     /// Seconds since the Unix epoch.
     pub started: u64,
     pub idle_minutes: u64,
@@ -240,5 +282,23 @@ mod tests {
             serde_json::to_string(&Response::Stopping).unwrap(),
             r#"{"response":"stopping"}"#
         );
+    }
+
+    #[test]
+    fn app_hellos_work_across_versions() {
+        // An app before 3.4 says no version.
+        let old = serde_json::from_str::<Hello>(r#"{"kind":"control"}"#).unwrap();
+        assert_eq!(old, Hello::Control { schema: None });
+        // A daemon before 3.4, whose `Control` had no fields, still takes the new hello.
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "camelCase")]
+        enum OldHello {
+            Control,
+        }
+        let line = serde_json::to_string(&Hello::control()).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<OldHello>(&line).unwrap(),
+            OldHello::Control
+        ));
     }
 }

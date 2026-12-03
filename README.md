@@ -69,6 +69,15 @@ How a skill reaches an agent:
 5. You switch profiles in xolkit. The daemon tells every open session that its tools and
    prompts changed, and the next lookup sees the new set.
 
+Some skills should apply to everything, not only to tasks that match them, such as one that
+shapes how the agent writes to you. Select the skill and turn on **Load in every session**: the
+instructions then tell agents the skill is on for to load it before their first reply, and so
+does the router skill. It is part of the profile, and a shared profile carries it for the skills
+it shares, which are those on for some agent. xolkit before 3.4 imports such a skill as an
+ordinary one. Sessions read the instructions when they start, so the switch reaches new sessions
+only, and every session loads the skill, subagents' too. Uninstalling the skill turns the switch
+off in every profile.
+
 ### Agents
 
 Under Settings → Agents, **Register** adds xolkit to an agent: `claude mcp add --scope user
@@ -222,7 +231,7 @@ is `x86_64` if `dpkg --print-architecture` says `amd64`, or `aarch64` if it says
 folder you downloaded them to, set `version` and `arch` to the ones you picked and run:
 
 ```bash
-version=3.3.0
+version=3.4.0
 arch=x86_64
 name=xolkit-$version-$arch-unknown-linux-gnu.deb
 sha256sum -c "$name.sha256" && sudo apt install "./$name"

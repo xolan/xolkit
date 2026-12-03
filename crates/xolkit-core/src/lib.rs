@@ -45,10 +45,10 @@ pub use servers::{
     Server, ServerConfig, XOLKIT, agent_servers, oauth_key, read_servers, secret_key,
     valid_server_name,
 };
-pub use settings::{DEFAULT_PROFILE, GitHubAccess, Settings};
+pub use settings::{DEFAULT_PROFILE, GitHubAccess, SETTINGS_SCHEMA, Settings};
 pub use share::{
-    Downloads, Shared, SharedItem, SharedServer, decode_code, encode_code, export_file,
-    fetch_import, import_steps, read_export,
+    Downloads, Shared, SharedItem, SharedServer, SkillCopy, decode_code, encode_code, export_file,
+    fetch_import, import_steps, read_export, skill_copy,
 };
 pub use skills::{Skill, strip_frontmatter};
 pub use update::{

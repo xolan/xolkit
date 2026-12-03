@@ -16,6 +16,8 @@ pub struct Catalogue {
     /// Plugin commands, named `<plugin>:<command>`.
     pub commands: Vec<Command>,
     pub servers: Vec<Server>,
+    /// Skills of the catalogue the agent loads at the start of every session, by name.
+    pub auto: Vec<String>,
 }
 
 /// An item of the catalogue, for the router skill's digest and for search.
@@ -32,6 +34,9 @@ pub fn catalogue(library: &Library, agent: &Agent) -> Catalogue {
     for skill in &library.skills {
         if profile.is_on(Kind::Skill, &skill.name, agent) {
             catalogue.skills.push(skill.clone());
+            if profile.is_auto(&skill.name) {
+                catalogue.auto.push(skill.name.clone());
+            }
         }
     }
     let all_servers = library.all_servers();
@@ -78,6 +83,32 @@ pub fn catalogue(library: &Library, agent: &Agent) -> Catalogue {
     catalogue
 }
 
+/// Skill names as code, so a name with a comma or space still reads as one. A name with
+/// backticks gets a longer fence, as Markdown has it.
+fn code_names(skills: &[String]) -> String {
+    let quoted: Vec<String> = skills
+        .iter()
+        .map(|name| {
+            let longest = name.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+            let fence = "`".repeat(longest + 1);
+            let pad = if longest > 0 { " " } else { "" };
+            format!("{fence}{pad}{name}{pad}{fence}")
+        })
+        .collect();
+    quoted.join(", ")
+}
+
+/// What the instructions and the router skill tell agents about the skills they load in every
+/// session, in the same words.
+fn always_on(skills: &[String]) -> String {
+    format!(
+        "Always on: before your first reply in this session, whatever the request, call \
+         `load_skill` for each of these and follow them for the rest of the session, alongside \
+         any other skill you load: {}.\n",
+        code_names(skills)
+    )
+}
+
 /// The first sentence of `text`, on one line.
 fn first_sentence(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -105,6 +136,11 @@ impl Catalogue {
              says. Its files are in the folder `load_skill` returns; read or run them from \
              there. If no skill below fits, `find_skill` searches them by topic.\n",
         );
+        if !self.auto.is_empty() {
+            // First, so it is read even where the rest is cut short.
+            text.push('\n');
+            text.push_str(&always_on(&self.auto));
+        }
         if self.skills.is_empty() {
             text.push_str("\nNo skills are on for you right now.\n");
             return text;
@@ -115,7 +151,8 @@ impl Catalogue {
             let line = format!("- {}: {}\n", skill.name, first_sentence(&skill.description));
             if text.len() + line.len() <= INSTRUCTIONS_BUDGET {
                 text.push_str(&line);
-            } else {
+            } else if !self.auto.contains(&skill.name) {
+                // Always-on skills are named above already.
                 names_only.push(skill.name.as_str());
             }
         }
@@ -187,7 +224,25 @@ impl Catalogue {
 /// trigger terms of everything the agent has on, so the agent finds xolkit's skills even when
 /// it ignores the MCP server's instructions.
 pub fn router_skill(catalogue: &Catalogue) -> String {
-    let intro = "Skills xolkit serves over MCP. Use when a task involves: ";
+    let names = code_names(&catalogue.auto);
+    // The names, unless they would crowd out the digest; the body lists them all.
+    let auto = if catalogue.auto.is_empty() {
+        String::new()
+    } else if names.len() <= DESCRIPTION_LIMIT / 4 {
+        let them = if catalogue.auto.len() == 1 {
+            "it"
+        } else {
+            "them"
+        };
+        format!(
+            "First, in every session, call `load_skill` for {names} and follow {them} all \
+             session. "
+        )
+    } else {
+        "First, in every session, read this skill for the skills to load and follow all session. "
+            .to_owned()
+    };
+    let intro = format!("{auto}Skills xolkit serves over MCP. Use when a task involves: ");
     let mut digest = String::new();
     for skill in &catalogue.skills {
         let term = if skill.description.is_empty() {
@@ -218,6 +273,11 @@ pub fn router_skill(catalogue: &Catalogue) -> String {
         description: format!("{intro}{digest}.").replace('\n', " "),
     })
     .unwrap_or_default();
+    let always = if catalogue.auto.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", always_on(&catalogue.auto))
+    };
     format!(
         "---\n{front}---\n\n\
          # xolkit\n\n\
@@ -225,7 +285,8 @@ pub fn router_skill(catalogue: &Catalogue) -> String {
          xolkit serves your skills through its MCP server, `xolkit`. To use one:\n\n\
          1. Call the `find_skill` tool with a few words about the task, or with the skill's name.\n\
          2. Call `load_skill` with the name it returns, and follow the instructions you get.\n\
-         3. Read or run the skill's other files from the folder `load_skill` gives.\n"
+         3. Read or run the skill's other files from the folder `load_skill` gives.\n\
+         {always}"
     )
 }
 
@@ -310,6 +371,31 @@ mod tests {
     }
 
     #[test]
+    fn auto_skills_come_first_and_only_where_on() {
+        let home = tempfile::tempdir().unwrap();
+        let mut library = library(home.path());
+        library.settings.active_mut().set_auto("deploy", true);
+        let claude = catalogue(&library, &Agent::Claude);
+        assert_eq!(claude.auto, ["deploy"]);
+        let text = claude.instructions();
+        let always = text.find("Always on:").expect(&text);
+        assert!(always < text.find("Skills:").unwrap(), "{text}");
+        assert!(text.contains("session, alongside any other skill you load: `deploy`."));
+        let router = router_skill(&claude);
+        assert!(
+            router.contains("call `load_skill` for `deploy` and follow it all session."),
+            "{router}"
+        );
+        assert!(router.contains(&always_on(&claude.auto)));
+        assert_eq!(code_names(&["a`b".into(), "c".into()]), "`` a`b ``, `c`");
+        // Codex doesn't have deploy on, so it isn't told to load it.
+        let codex = catalogue(&library, &Agent::Codex);
+        assert!(codex.auto.is_empty());
+        assert!(!codex.instructions().contains("Always on"));
+        assert!(!router_skill(&codex).contains("every session"));
+    }
+
+    #[test]
     fn finds_by_name_before_description() {
         let home = tempfile::tempdir().unwrap();
         let claude = catalogue(&library(home.path()), &Agent::Claude);
@@ -337,7 +423,7 @@ mod tests {
             description.contains("deploy (Does deploy)"),
             "{description}"
         );
-        let many = Catalogue {
+        let mut many = Catalogue {
             skills: (0..200)
                 .map(|i| Skill {
                     name: format!("s{i}"),
@@ -348,6 +434,8 @@ mod tests {
                 .collect(),
             ..Catalogue::default()
         };
+        // Every skill always on too: the body lists them, the description can't.
+        many.auto = many.skills.iter().map(|s| s.name.clone()).collect();
         let description = crate::skills::frontmatter(&router_skill(&many))
             .description
             .unwrap();
@@ -356,5 +444,6 @@ mod tests {
             "{}",
             description.len()
         );
+        assert!(description.contains("read this skill for the skills to load"));
     }
 }

@@ -308,6 +308,29 @@ async fn serves_an_agent_session() {
     assert_eq!(sessions.len(), 1, "{sessions:?}");
     assert!(sessions[0].id != id && !sessions[0].idle, "{sessions:?}");
     newer.cancel().await.unwrap();
+
+    // An app before 3.4, which says no version, would save settings without what it doesn't
+    // know: the daemon refuses, and the file stays as it was.
+    let before = std::fs::read_to_string(env.settings_file()).unwrap();
+    let mut old_app = xolkit_daemon::connect(&env).await.unwrap();
+    let save = serde_json::json!({
+        "request": "execute",
+        "actions": [{"action": "saveSettings", "settings": {"profiles": []}}],
+    });
+    old_app
+        .write_all(format!("{{\"kind\":\"control\"}}\n{save}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    tokio::io::AsyncBufReadExt::read_line(&mut tokio::io::BufReader::new(old_app), &mut answer)
+        .await
+        .unwrap();
+    assert!(answer.contains("older than the daemon"), "{answer}");
+    assert_eq!(
+        std::fs::read_to_string(env.settings_file()).unwrap(),
+        before
+    );
+
     let app = std::sync::Arc::try_unwrap(app)
         .ok()
         .unwrap()
@@ -325,7 +348,7 @@ async fn serves_an_agent_session() {
     .await
     .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let control = serde_json::to_string(&Hello::Control).unwrap();
+    let control = serde_json::to_string(&Hello::control()).unwrap();
     late.write_all(format!("{control}\n{{\"request\":\"status\"}}\n").as_bytes())
         .await
         .unwrap();

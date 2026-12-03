@@ -19,6 +19,12 @@ const MAX_CUSTOM_AGENT_NAME: usize = 32;
 const DEFAULT_IDLE_MINUTES: u64 = 5;
 const DEFAULT_SESSION_IDLE_MINUTES: u64 = 10;
 
+/// Raised whenever the settings gain something an older xolkit would lose or misread when it
+/// saves them: a field of `CustomAgent`, or a field whose meaning changes. Unknown fields of
+/// `Settings`, and of `Profile` from 3.4 on, are kept as they are. App and daemon refuse to save
+/// settings through one of an older schema. 1: `Profile::auto`, which 3.3 dropped.
+pub const SETTINGS_SCHEMA: u32 = 1;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {

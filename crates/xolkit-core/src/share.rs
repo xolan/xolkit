@@ -57,6 +57,9 @@ pub struct SharedItem {
     pub marketplace: String,
     #[serde(rename = "o", default)]
     pub on: Vec<Agent>,
+    /// A skill agents load at the start of every session.
+    #[serde(rename = "u", default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -80,6 +83,53 @@ impl SharedItem {
             commit: self.commit.clone(),
             ..Pin::default()
         }
+    }
+}
+
+/// Which copy of a shared skill importing it would use: an installed skill of that name is
+/// kept, whatever the profile names.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SkillCopy {
+    /// None is installed; the import brings the sharer's.
+    Theirs,
+    /// None is installed, and the import can't bring it: it exists only on the sharer's
+    /// computer, and a code doesn't carry files.
+    Missing,
+    /// Installed from the sharer's repository and folder, at the commit shared.
+    Same,
+    /// Installed from the sharer's repository and folder, at this other commit.
+    OtherCommit(String),
+    /// Installed from elsewhere: its pin, or none when it was added from disk. Two skills from
+    /// no repository are never taken for one.
+    Yours(Option<Pin>),
+}
+
+/// The copy of the shared skill `name` an import would use. `with_files` for a `.xolkit` file,
+/// which carries the sharer's local skills.
+pub fn skill_copy(library: &Library, name: &str, item: &SharedItem, with_files: bool) -> SkillCopy {
+    if library.skill(name).is_none() {
+        return if item.is_local() && !with_files {
+            SkillCopy::Missing
+        } else {
+            SkillCopy::Theirs
+        };
+    }
+    let pin = library
+        .lock
+        .skills
+        .get(name)
+        .filter(|p| !p.source.is_empty());
+    match pin {
+        Some(pin)
+            if !item.is_local() && (&pin.source, &pin.folder) == (&item.source, &item.folder) =>
+        {
+            if pin.commit.is_empty() || pin.commit.starts_with(&item.commit) {
+                SkillCopy::Same
+            } else {
+                SkillCopy::OtherCommit(pin.commit.chars().take(SHORT_COMMIT).collect())
+            }
+        }
+        pin => SkillCopy::Yours(pin.cloned()),
     }
 }
 
@@ -107,6 +157,7 @@ impl Shared {
             if on.is_empty() || !valid_name(&skill.name) {
                 continue;
             }
+            let auto = profile.is_auto(&skill.name);
             let item = match library.lock.skills.get(&skill.name) {
                 Some(pin) => SharedItem {
                     source: pin.source.clone(),
@@ -114,9 +165,11 @@ impl Shared {
                     commit: short(&pin.commit),
                     marketplace: String::new(),
                     on,
+                    auto,
                 },
                 None => SharedItem {
                     on,
+                    auto,
                     ..SharedItem::default()
                 },
             };
@@ -144,6 +197,7 @@ impl Shared {
                     commit: short(&pin.pin.commit),
                     marketplace: pin.marketplace.clone(),
                     on,
+                    auto: false,
                 },
             );
         }
@@ -457,6 +511,9 @@ pub fn import_steps(
             for agent in &item.on {
                 profile.set(kind, name, agent.clone(), true);
             }
+            if kind == Kind::Skill && item.auto {
+                profile.set_auto(name, true);
+            }
         }
     }
     for (name, server) in &shared.servers {
@@ -507,6 +564,7 @@ mod tests {
         profile.agents = vec![Agent::Claude, Agent::Codex];
         profile.set(Kind::Skill, "remote", Agent::Claude, true);
         profile.set(Kind::Skill, "mine", Agent::Codex, true);
+        profile.set_auto("mine", true);
         profile.set(Kind::Skill, "unused", Agent::Codex, false);
         profile.set(Kind::Server, "api", Agent::Claude, true);
         library
@@ -535,6 +593,43 @@ mod tests {
         let mut evil = back.clone();
         evil.skills.get_mut("remote").unwrap().folder = "../..".into();
         assert!(decode_code(&encode_code(&evil)).is_err());
+    }
+
+    #[test]
+    fn tells_which_copy_an_import_uses() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::at(home.path());
+        let library = library(&env);
+        let shared = |source: &str, folder: &str, commit: &str| SharedItem {
+            source: source.into(),
+            folder: folder.into(),
+            commit: commit.into(),
+            ..SharedItem::default()
+        };
+        let copy = |name, item: &SharedItem, files| skill_copy(&library, name, item, files);
+        let remote = shared("o/r", "skills/remote", "0123456789ab");
+        assert_eq!(copy("remote", &remote, false), SkillCopy::Same);
+        let newer = shared("o/r", "skills/remote", "fedcba987654");
+        assert_eq!(
+            copy("remote", &newer, false),
+            SkillCopy::OtherCommit("0123456789ab".into())
+        );
+        let elsewhere = shared("o/r", "skills/other", "0123456789ab");
+        assert!(matches!(
+            copy("remote", &elsewhere, false),
+            SkillCopy::Yours(Some(_))
+        ));
+        // Yours came from disk; so did the sharer's: still not known to be one.
+        assert_eq!(
+            copy("mine", &SharedItem::default(), true),
+            SkillCopy::Yours(None)
+        );
+        assert_eq!(
+            copy("new", &SharedItem::default(), false),
+            SkillCopy::Missing
+        );
+        assert_eq!(copy("new", &SharedItem::default(), true), SkillCopy::Theirs);
+        assert_eq!(copy("new", &remote, false), SkillCopy::Theirs);
     }
 
     #[test]
@@ -603,6 +698,7 @@ mod tests {
         let profile = &imported.settings.profiles[1];
         assert_eq!(profile.name, "Work");
         assert!(profile.switched_on(Kind::Skill, "mine", &Agent::Codex));
+        assert!(profile.is_auto("mine"));
         assert!(profile.switched_on(Kind::Server, "api", &Agent::Claude));
 
         // A code can't bring the local skill.

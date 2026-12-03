@@ -307,6 +307,7 @@ impl Daemon {
         Status {
             pid: std::process::id(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
+            schema: xolkit_core::SETTINGS_SCHEMA,
             started: self.started,
             idle_minutes: self.library().settings.idle_minutes,
             session_idle_minutes: Some(self.library().settings.session_idle_minutes),
@@ -622,7 +623,7 @@ impl Daemon {
                 self.serve_session((reader, send), agent, pid, cwd, parent, handshake)
                     .await
             }
-            Hello::Control => {
+            Hello::Control { schema } => {
                 // Counted under the sessions' lock, as sessions register, so a daemon that has
                 // decided to stop starts no more work for the app either.
                 let refused = {
@@ -654,7 +655,7 @@ impl Daemon {
                     send.flush().await?;
                     return Ok(());
                 }
-                let result = self.serve_control(reader, send).await;
+                let result = self.serve_control(reader, send, schema).await;
                 // Active until the last moment the app was there, before it stops counting.
                 *self.last_active.lock().unwrap() = Instant::now();
                 self.controls.fetch_sub(1, Ordering::SeqCst);
@@ -823,7 +824,12 @@ impl Daemon {
         self: &Arc<Self>,
         mut reader: BufReader<ReadHalf<Stream>>,
         mut writer: WriteHalf<Stream>,
+        app_schema: Option<u32>,
     ) -> Result<()> {
+        let ours = env!("CARGO_PKG_VERSION");
+        // An app of an older settings schema would save settings without what it doesn't know,
+        // and so erase it.
+        let older_app = app_schema.unwrap_or(0) < xolkit_core::SETTINGS_SCHEMA;
         let mut line = String::new();
         loop {
             line.clear();
@@ -835,6 +841,12 @@ impl Daemon {
                 return Ok(());
             }
             let response = match serde_json::from_str::<Request>(&line) {
+                Ok(request) if older_app && request.saves_settings() => Response::Error {
+                    message: format!(
+                        "this xolkit window is older than the daemon ({ours}) and would erase \
+                         settings it doesn't know; close it and open xolkit again"
+                    ),
+                },
                 Ok(request) => self.handle(request).await,
                 Err(e) => Response::Error {
                     message: format!("not a request: {e}"),
