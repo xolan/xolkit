@@ -526,6 +526,11 @@ impl Shelf {
             });
         }
         for (name, item) in &shared.skills {
+            if item.auto {
+                lines.push(format!(
+                    "Skill {name}: agents load it in every session, whatever you ask"
+                ));
+            }
             lines.push(if library.skill(name).is_some() {
                 format!("Skill {name}: installed already")
             } else if item.is_local() {

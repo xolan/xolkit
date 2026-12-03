@@ -83,6 +83,12 @@ pub fn catalogue(library: &Library, agent: &Agent) -> Catalogue {
     catalogue
 }
 
+/// Skill names as code, so a name with a comma or space still reads as one.
+fn code_names(skills: &[String]) -> String {
+    let quoted: Vec<String> = skills.iter().map(|name| format!("`{name}`")).collect();
+    quoted.join(", ")
+}
+
 /// The first sentence of `text`, on one line.
 fn first_sentence(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -116,7 +122,7 @@ impl Catalogue {
                 "\nAlways on: before your first reply in this session, whatever the request, \
                  call `load_skill` for each of these and follow them for the rest of the \
                  session, alongside any other skill you load: {}.\n",
-                self.auto.join(", ")
+                code_names(&self.auto)
             ));
         }
         if self.skills.is_empty() {
@@ -201,14 +207,14 @@ impl Catalogue {
 /// trigger terms of everything the agent has on, so the agent finds xolkit's skills even when
 /// it ignores the MCP server's instructions.
 pub fn router_skill(catalogue: &Catalogue) -> String {
+    let names = code_names(&catalogue.auto);
+    // The names, unless they would crowd out the digest; the body lists them all.
     let auto = if catalogue.auto.is_empty() {
         String::new()
+    } else if names.len() <= DESCRIPTION_LIMIT / 4 {
+        format!("First, in every session, load and follow: {names}. ")
     } else {
-        format!(
-            "At the start of every session, load {} with the `load_skill` tool and follow it \
-             throughout. ",
-            catalogue.auto.join(", ")
-        )
+        "First, in every session, load and follow the skills this one lists. ".to_owned()
     };
     let intro = format!("{auto}Skills xolkit serves over MCP. Use when a task involves: ");
     let mut digest = String::new();
@@ -247,7 +253,7 @@ pub fn router_skill(catalogue: &Catalogue) -> String {
         format!(
             "\nAt the start of every session, before your first reply, call `load_skill` for \
              each of these and follow them for the rest of the session: {}.\n",
-            catalogue.auto.join(", ")
+            code_names(&catalogue.auto)
         )
     };
     format!(
@@ -352,13 +358,10 @@ mod tests {
         let text = claude.instructions();
         let always = text.find("Always on:").expect(&text);
         assert!(always < text.find("Skills:").unwrap(), "{text}");
-        assert!(text.contains("session, alongside any other skill you load: deploy."));
+        assert!(text.contains("session, alongside any other skill you load: `deploy`."));
         let router = router_skill(&claude);
-        assert!(
-            router.contains("load deploy with the `load_skill` tool"),
-            "{router}"
-        );
-        assert!(router.contains("follow them for the rest of the session: deploy."));
+        assert!(router.contains("load and follow: `deploy`."), "{router}");
+        assert!(router.contains("follow them for the rest of the session: `deploy`."));
         // Codex doesn't have deploy on, so it isn't told to load it.
         let codex = catalogue(&library, &Agent::Codex);
         assert!(codex.auto.is_empty());
@@ -394,7 +397,7 @@ mod tests {
             description.contains("deploy (Does deploy)"),
             "{description}"
         );
-        let many = Catalogue {
+        let mut many = Catalogue {
             skills: (0..200)
                 .map(|i| Skill {
                     name: format!("s{i}"),
@@ -405,6 +408,8 @@ mod tests {
                 .collect(),
             ..Catalogue::default()
         };
+        // Every skill always on too: the body lists them, the description can't.
+        many.auto = many.skills.iter().map(|s| s.name.clone()).collect();
         let description = crate::skills::frontmatter(&router_skill(&many))
             .description
             .unwrap();
@@ -413,5 +418,6 @@ mod tests {
             "{}",
             description.len()
         );
+        assert!(description.contains("the skills this one lists"));
     }
 }

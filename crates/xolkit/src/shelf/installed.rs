@@ -515,7 +515,12 @@ impl Shelf {
 
     /// Whether agents load the skill at the start of every session, under the active profile.
     fn auto_switch(&self, name: &str, cx: &mut Context<Self>) -> Div {
-        let on = self.settings().active().is_auto(name);
+        let profile = self.settings().active();
+        let on = profile.is_auto(name);
+        let unused = !profile
+            .agents
+            .iter()
+            .any(|agent| profile.is_on(Kind::Skill, name, agent));
         let skill = name.to_owned();
         h_flex()
             .gap_3()
@@ -535,10 +540,13 @@ impl Shelf {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(
+                            .child(if unused {
+                                "No agent has this skill on, so this does nothing until one \
+                                 does."
+                            } else {
                                 "Agents it is on for load this skill before their first reply, \
-                                 whatever you ask. Takes effect in new sessions.",
-                            ),
+                                 whatever you ask. Takes effect in new sessions."
+                            }),
                     ),
             )
     }
