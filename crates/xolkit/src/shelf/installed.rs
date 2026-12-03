@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme, Disableable, IconName, Sizable, StyledExt, WindowExt, button::Button,
     button::ButtonVariants, h_flex, notification::Notification, scroll::ScrollableElement,
-    spinner::Spinner, text::TextView, v_flex,
+    spinner::Spinner, switch::Switch, text::TextView, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -502,6 +502,7 @@ impl Shelf {
                                 &skill.name,
                                 cx,
                             )))
+                            .child(self.auto_switch(&skill.name, cx))
                             .child(divider(cx))
                             .child(
                                 TextView::markdown("skill-md", self.skill_md.clone())
@@ -510,6 +511,42 @@ impl Shelf {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Whether agents load the skill at the start of every session, under the active profile.
+    fn auto_switch(&self, name: &str, cx: &mut Context<Self>) -> Div {
+        let on = self.settings().active().is_auto(name);
+        let skill = name.to_owned();
+        h_flex()
+            .gap_3()
+            .child(
+                Switch::new(SharedString::from(format!("auto-{name}")))
+                    .small()
+                    .checked(on)
+                    .disabled(self.busy)
+                    .on_change(cx.listener(move |this, on: &bool, window, cx| {
+                        this.set_auto(&skill, *on, window, cx)
+                    })),
+            )
+            .child(
+                v_flex()
+                    .child(div().text_sm().child("Load in every session"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                "Agents it is on for load this skill before their first reply, \
+                                 whatever you ask. Takes effect in new sessions.",
+                            ),
+                    ),
+            )
+    }
+
+    fn set_auto(&mut self, name: &str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut settings = self.settings().clone();
+        settings.active_mut().set_auto(name, on);
+        self.save_settings(settings, Vec::new(), None, window, cx);
     }
 
     pub(super) fn plugin_detail(&self, plugin: &Plugin, cx: &mut Context<Self>) -> AnyElement {

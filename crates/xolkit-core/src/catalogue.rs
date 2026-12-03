@@ -16,6 +16,8 @@ pub struct Catalogue {
     /// Plugin commands, named `<plugin>:<command>`.
     pub commands: Vec<Command>,
     pub servers: Vec<Server>,
+    /// Skills of the catalogue the agent loads at the start of every session, by name.
+    pub auto: Vec<String>,
 }
 
 /// An item of the catalogue, for the router skill's digest and for search.
@@ -32,6 +34,9 @@ pub fn catalogue(library: &Library, agent: &Agent) -> Catalogue {
     for skill in &library.skills {
         if profile.is_on(Kind::Skill, &skill.name, agent) {
             catalogue.skills.push(skill.clone());
+            if profile.is_auto(&skill.name) {
+                catalogue.auto.push(skill.name.clone());
+            }
         }
     }
     let all_servers = library.all_servers();
@@ -105,6 +110,15 @@ impl Catalogue {
              says. Its files are in the folder `load_skill` returns; read or run them from \
              there. If no skill below fits, `find_skill` searches them by topic.\n",
         );
+        if !self.auto.is_empty() {
+            // First, so it is read even where the rest is cut short.
+            text.push_str(&format!(
+                "\nAlways on: before your first reply in this session, whatever the request, \
+                 call `load_skill` for each of these and follow them for the rest of the \
+                 session, alongside any other skill you load: {}.\n",
+                self.auto.join(", ")
+            ));
+        }
         if self.skills.is_empty() {
             text.push_str("\nNo skills are on for you right now.\n");
             return text;
@@ -187,7 +201,16 @@ impl Catalogue {
 /// trigger terms of everything the agent has on, so the agent finds xolkit's skills even when
 /// it ignores the MCP server's instructions.
 pub fn router_skill(catalogue: &Catalogue) -> String {
-    let intro = "Skills xolkit serves over MCP. Use when a task involves: ";
+    let auto = if catalogue.auto.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "At the start of every session, load {} with the `load_skill` tool and follow it \
+             throughout. ",
+            catalogue.auto.join(", ")
+        )
+    };
+    let intro = format!("{auto}Skills xolkit serves over MCP. Use when a task involves: ");
     let mut digest = String::new();
     for skill in &catalogue.skills {
         let term = if skill.description.is_empty() {
@@ -218,6 +241,15 @@ pub fn router_skill(catalogue: &Catalogue) -> String {
         description: format!("{intro}{digest}.").replace('\n', " "),
     })
     .unwrap_or_default();
+    let always = if catalogue.auto.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nAt the start of every session, before your first reply, call `load_skill` for \
+             each of these and follow them for the rest of the session: {}.\n",
+            catalogue.auto.join(", ")
+        )
+    };
     format!(
         "---\n{front}---\n\n\
          # xolkit\n\n\
@@ -225,7 +257,8 @@ pub fn router_skill(catalogue: &Catalogue) -> String {
          xolkit serves your skills through its MCP server, `xolkit`. To use one:\n\n\
          1. Call the `find_skill` tool with a few words about the task, or with the skill's name.\n\
          2. Call `load_skill` with the name it returns, and follow the instructions you get.\n\
-         3. Read or run the skill's other files from the folder `load_skill` gives.\n"
+         3. Read or run the skill's other files from the folder `load_skill` gives.\n\
+         {always}"
     )
 }
 
@@ -307,6 +340,30 @@ mod tests {
         assert!(text.contains("Also: "));
         assert!(text.contains("more `find_skill` can find"));
         assert!(Catalogue::default().instructions().contains("No skills"));
+    }
+
+    #[test]
+    fn auto_skills_come_first_and_only_where_on() {
+        let home = tempfile::tempdir().unwrap();
+        let mut library = library(home.path());
+        library.settings.active_mut().set_auto("deploy", true);
+        let claude = catalogue(&library, &Agent::Claude);
+        assert_eq!(claude.auto, ["deploy"]);
+        let text = claude.instructions();
+        let always = text.find("Always on:").expect(&text);
+        assert!(always < text.find("Skills:").unwrap(), "{text}");
+        assert!(text.contains("session, alongside any other skill you load: deploy."));
+        let router = router_skill(&claude);
+        assert!(
+            router.contains("load deploy with the `load_skill` tool"),
+            "{router}"
+        );
+        assert!(router.contains("follow them for the rest of the session: deploy."));
+        // Codex doesn't have deploy on, so it isn't told to load it.
+        let codex = catalogue(&library, &Agent::Codex);
+        assert!(codex.auto.is_empty());
+        assert!(!codex.instructions().contains("Always on"));
+        assert!(!router_skill(&codex).contains("start of every session"));
     }
 
     #[test]

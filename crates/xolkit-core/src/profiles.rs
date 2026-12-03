@@ -2,7 +2,7 @@
 //! are on for each of them. The daemon serves what the active profile has on; switching
 //! profiles changes what every open session sees.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,10 @@ pub struct Profile {
     /// By server name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub servers: BTreeMap<String, States>,
+    /// Skills, by folder name, that agents load at the start of every session, without
+    /// waiting for a task that matches them. They reach only agents the skill is on for.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub auto: BTreeSet<String>,
 }
 
 impl Profile {
@@ -86,9 +90,25 @@ impl Profile {
             .insert(agent, on);
     }
 
+    /// Whether agents load the skill at the start of every session.
+    pub fn is_auto(&self, skill: &str) -> bool {
+        self.auto.contains(skill)
+    }
+
+    pub fn set_auto(&mut self, skill: &str, on: bool) {
+        if on {
+            self.auto.insert(skill.to_owned());
+        } else {
+            self.auto.remove(skill);
+        }
+    }
+
     /// Drops an item that is no longer installed.
     pub fn forget(&mut self, kind: Kind, name: &str) {
         self.items_mut(kind).remove(name);
+        if kind == Kind::Skill {
+            self.auto.remove(name);
+        }
     }
 
     /// Drops an agent (e.g. a removed alternative config path) from this profile.
@@ -149,8 +169,11 @@ mod tests {
         assert!(!profile.is_on(Kind::Skill, "s", &Agent::Codex));
         assert!(profile.switched_on(Kind::Skill, "s", &Agent::Codex));
         assert!(!profile.is_on(Kind::Server, "s", &Agent::Claude));
+        profile.set_auto("s", true);
+        assert!(profile.is_auto("s"));
         profile.forget(Kind::Skill, "s");
         assert!(!profile.switched_on(Kind::Skill, "s", &Agent::Claude));
+        assert!(!profile.is_auto("s"));
     }
 
     #[test]
@@ -185,6 +208,7 @@ mod tests {
         let mut profile = Profile::new("p", vec![Agent::Codex]);
         profile.set(Kind::Plugin, "p@m", Agent::Other, true);
         profile.set(Kind::Skill, "s", Agent::Custom("claude-two".into()), true);
+        profile.set_auto("s", true);
         let json = serde_json::to_value(&profile).unwrap();
         assert_eq!(
             json,
@@ -192,7 +216,8 @@ mod tests {
                 "name": "p",
                 "agents": ["codex"],
                 "skills": {"s": {"claude-two": true}},
-                "plugins": {"p@m": {"other": true}}
+                "plugins": {"p@m": {"other": true}},
+                "auto": ["s"]
             })
         );
         assert_eq!(serde_json::from_value::<Profile>(json).unwrap(), profile);

@@ -57,6 +57,9 @@ pub struct SharedItem {
     pub marketplace: String,
     #[serde(rename = "o", default)]
     pub on: Vec<Agent>,
+    /// A skill agents load at the start of every session.
+    #[serde(rename = "u", default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -107,6 +110,7 @@ impl Shared {
             if on.is_empty() || !valid_name(&skill.name) {
                 continue;
             }
+            let auto = profile.is_auto(&skill.name);
             let item = match library.lock.skills.get(&skill.name) {
                 Some(pin) => SharedItem {
                     source: pin.source.clone(),
@@ -114,9 +118,11 @@ impl Shared {
                     commit: short(&pin.commit),
                     marketplace: String::new(),
                     on,
+                    auto,
                 },
                 None => SharedItem {
                     on,
+                    auto,
                     ..SharedItem::default()
                 },
             };
@@ -144,6 +150,7 @@ impl Shared {
                     commit: short(&pin.pin.commit),
                     marketplace: pin.marketplace.clone(),
                     on,
+                    auto: false,
                 },
             );
         }
@@ -457,6 +464,9 @@ pub fn import_steps(
             for agent in &item.on {
                 profile.set(kind, name, agent.clone(), true);
             }
+            if kind == Kind::Skill && item.auto {
+                profile.set_auto(name, true);
+            }
         }
     }
     for (name, server) in &shared.servers {
@@ -507,6 +517,7 @@ mod tests {
         profile.agents = vec![Agent::Claude, Agent::Codex];
         profile.set(Kind::Skill, "remote", Agent::Claude, true);
         profile.set(Kind::Skill, "mine", Agent::Codex, true);
+        profile.set_auto("mine", true);
         profile.set(Kind::Skill, "unused", Agent::Codex, false);
         profile.set(Kind::Server, "api", Agent::Claude, true);
         library
@@ -603,6 +614,7 @@ mod tests {
         let profile = &imported.settings.profiles[1];
         assert_eq!(profile.name, "Work");
         assert!(profile.switched_on(Kind::Skill, "mine", &Agent::Codex));
+        assert!(profile.is_auto("mine"));
         assert!(profile.switched_on(Kind::Server, "api", &Agent::Claude));
 
         // A code can't bring the local skill.
