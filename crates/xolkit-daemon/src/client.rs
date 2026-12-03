@@ -18,6 +18,14 @@ pub struct Client {
     env: Env,
     exe: PathBuf,
     connection: Option<Stream>,
+    /// Whether the daemon behind `connection` is known not to be older than this program.
+    current: bool,
+}
+
+/// Whether version `a` comes before version `b`, as in `3.3.0` before `3.10.0`.
+fn older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
+    parts(a) < parts(b)
 }
 
 impl Client {
@@ -28,6 +36,7 @@ impl Client {
             env,
             exe: exe.to_path_buf(),
             connection: None,
+            current: false,
         }
     }
 
@@ -37,6 +46,7 @@ impl Client {
             let hello = serde_json::to_string(&Hello::Control)? + "\n";
             stream.write_all(hello.as_bytes())?;
             self.connection = Some(stream);
+            self.current = false;
         }
         Ok(self.connection.as_ref().expect("just connected"))
     }
@@ -82,6 +92,9 @@ impl Client {
         if !read_only && self.connection.is_some() && self.send(&Request::Status).is_err() {
             self.connection = None;
         }
+        if !read_only && !matches!(request, Request::Shutdown) {
+            self.check_version()?;
+        }
         let had_connection = self.connection.is_some();
         match self.send(request) {
             Ok(response) => Ok(response),
@@ -94,6 +107,33 @@ impl Client {
                 Err(e)
             }
         }
+    }
+
+    /// Refuses to send a change to a daemon older than this program, still running for agent
+    /// sessions after an upgrade: it would drop what it doesn't know, such as settings added
+    /// since, and answer that all went well.
+    fn check_version(&mut self) -> Result<()> {
+        if self.connection.is_some() && self.current {
+            return Ok(());
+        }
+        let version = match self.send(&Request::Status) {
+            Ok(Response::Status(status)) => status.version,
+            Ok(_) => String::new(),
+            Err(e) => {
+                self.connection = None;
+                return Err(e);
+            }
+        };
+        let ours = env!("CARGO_PKG_VERSION");
+        if older(&version, ours) {
+            self.connection = None;
+            bail!(
+                "the xolkit daemon running ({version}) is older than the app ({ours}) and \
+                 would not keep this change; restart it under Connections, then try again"
+            );
+        }
+        self.current = true;
+        Ok(())
     }
 
     /// Sends a request that answers `Ok` or an error.
@@ -137,5 +177,16 @@ impl Client {
     /// Drops the connection, so the daemon can count the app as gone.
     pub fn disconnect(&mut self) {
         self.connection = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn versions_compare_by_number() {
+        assert!(super::older("3.3.0", "3.4.0"));
+        assert!(super::older("3.9.0", "3.10.0"));
+        assert!(!super::older("3.4.0", "3.4.0"));
+        assert!(!super::older("3.10.0", "3.9.1"));
     }
 }

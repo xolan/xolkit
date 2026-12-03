@@ -83,10 +83,30 @@ pub fn catalogue(library: &Library, agent: &Agent) -> Catalogue {
     catalogue
 }
 
-/// Skill names as code, so a name with a comma or space still reads as one.
+/// Skill names as code, so a name with a comma or space still reads as one. A name with
+/// backticks gets a longer fence, as Markdown has it.
 fn code_names(skills: &[String]) -> String {
-    let quoted: Vec<String> = skills.iter().map(|name| format!("`{name}`")).collect();
+    let quoted: Vec<String> = skills
+        .iter()
+        .map(|name| {
+            let longest = name.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+            let fence = "`".repeat(longest + 1);
+            let pad = if longest > 0 { " " } else { "" };
+            format!("{fence}{pad}{name}{pad}{fence}")
+        })
+        .collect();
     quoted.join(", ")
+}
+
+/// What the instructions and the router skill tell agents about the skills they load in every
+/// session, in the same words.
+fn always_on(skills: &[String]) -> String {
+    format!(
+        "Always on: before your first reply in this session, whatever the request, call \
+         `load_skill` for each of these and follow them for the rest of the session, alongside \
+         any other skill you load: {}.\n",
+        code_names(skills)
+    )
 }
 
 /// The first sentence of `text`, on one line.
@@ -118,12 +138,8 @@ impl Catalogue {
         );
         if !self.auto.is_empty() {
             // First, so it is read even where the rest is cut short.
-            text.push_str(&format!(
-                "\nAlways on: before your first reply in this session, whatever the request, \
-                 call `load_skill` for each of these and follow them for the rest of the \
-                 session, alongside any other skill you load: {}.\n",
-                code_names(&self.auto)
-            ));
+            text.push('\n');
+            text.push_str(&always_on(&self.auto));
         }
         if self.skills.is_empty() {
             text.push_str("\nNo skills are on for you right now.\n");
@@ -135,7 +151,8 @@ impl Catalogue {
             let line = format!("- {}: {}\n", skill.name, first_sentence(&skill.description));
             if text.len() + line.len() <= INSTRUCTIONS_BUDGET {
                 text.push_str(&line);
-            } else {
+            } else if !self.auto.contains(&skill.name) {
+                // Always-on skills are named above already.
                 names_only.push(skill.name.as_str());
             }
         }
@@ -214,7 +231,7 @@ pub fn router_skill(catalogue: &Catalogue) -> String {
     } else if names.len() <= DESCRIPTION_LIMIT / 4 {
         format!("First, in every session, load and follow: {names}. ")
     } else {
-        "First, in every session, load and follow the skills this one lists. ".to_owned()
+        "First, in every session, read this skill for the skills to load and follow. ".to_owned()
     };
     let intro = format!("{auto}Skills xolkit serves over MCP. Use when a task involves: ");
     let mut digest = String::new();
@@ -250,11 +267,7 @@ pub fn router_skill(catalogue: &Catalogue) -> String {
     let always = if catalogue.auto.is_empty() {
         String::new()
     } else {
-        format!(
-            "\nAt the start of every session, before your first reply, call `load_skill` for \
-             each of these and follow them for the rest of the session: {}.\n",
-            code_names(&catalogue.auto)
-        )
+        format!("\n{}", always_on(&catalogue.auto))
     };
     format!(
         "---\n{front}---\n\n\
@@ -361,7 +374,8 @@ mod tests {
         assert!(text.contains("session, alongside any other skill you load: `deploy`."));
         let router = router_skill(&claude);
         assert!(router.contains("load and follow: `deploy`."), "{router}");
-        assert!(router.contains("follow them for the rest of the session: `deploy`."));
+        assert!(router.contains(&always_on(&claude.auto)));
+        assert_eq!(code_names(&["a`b".into(), "c".into()]), "`` a`b ``, `c`");
         // Codex doesn't have deploy on, so it isn't told to load it.
         let codex = catalogue(&library, &Agent::Codex);
         assert!(codex.auto.is_empty());
@@ -418,6 +432,6 @@ mod tests {
             "{}",
             description.len()
         );
-        assert!(description.contains("the skills this one lists"));
+        assert!(description.contains("read this skill for the skills to load"));
     }
 }
