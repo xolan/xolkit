@@ -118,7 +118,7 @@ impl Client {
         }
         let (version, schema) = match self.send(&Request::Status) {
             Ok(Response::Status(status)) => (status.version, status.schema),
-            Ok(_) => (String::new(), 0),
+            Ok(_) => ("of unknown version".to_owned(), 0),
             Err(e) => {
                 self.connection = None;
                 return Err(e);

@@ -241,6 +241,12 @@ impl Shelf {
                         "xolkit daemon {} · pid {}",
                         status.version, status.pid
                     )))
+                    .when(status.schema < xolkit_core::SETTINGS_SCHEMA, |this| {
+                        this.child(div().text_sm().text_color(theme.warning).child(
+                            "Older than this app: it can't keep your settings changes. Restart \
+                             it to use this version.",
+                        ))
+                    })
                     .child(div().text_sm().text_color(muted).child(format!(
                         "Started {}; exits {} minutes after the last session and the app are gone",
                         ago(status.started),

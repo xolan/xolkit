@@ -229,8 +229,14 @@ pub fn router_skill(catalogue: &Catalogue) -> String {
     let auto = if catalogue.auto.is_empty() {
         String::new()
     } else if names.len() <= DESCRIPTION_LIMIT / 4 {
+        let them = if catalogue.auto.len() == 1 {
+            "it"
+        } else {
+            "them"
+        };
         format!(
-            "First, in every session, call `load_skill` for {names} and follow it all session. "
+            "First, in every session, call `load_skill` for {names} and follow {them} all \
+             session. "
         )
     } else {
         "First, in every session, read this skill for the skills to load and follow all session. "

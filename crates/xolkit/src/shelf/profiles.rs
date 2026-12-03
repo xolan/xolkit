@@ -550,7 +550,10 @@ impl Shelf {
             });
         }
         for (name, item) in &shared.skills {
-            if item.auto {
+            // A skill the code can't bring loads nowhere.
+            let missing =
+                item.is_local() && incoming.staged.is_none() && library.skill(name).is_none();
+            if item.auto && !missing {
                 // Your copy is the one that loads; say so unless it comes from where the
                 // sharer's does. Two skills from no repository are never known to be one.
                 let theirs = (!item.is_local()).then_some((&item.source, &item.folder));
