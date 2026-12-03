@@ -313,19 +313,22 @@ impl Shelf {
 
     /// What a share says about its always-on skills: versions before 3.4 import them as
     /// ordinary skills, without a word.
-    fn auto_note(shared: &Shared) -> String {
+    /// `with_local` for a file, which carries the skills that exist only on this computer.
+    fn auto_note(shared: &Shared, with_local: bool) -> String {
         let auto: Vec<&str> = shared
             .skills
             .iter()
-            .filter(|(_, item)| item.auto)
+            .filter(|(_, item)| item.auto && (with_local || !item.is_local()))
             .map(|(name, _)| name.as_str())
             .collect();
-        if auto.is_empty() {
-            return String::new();
-        }
+        let (verb, them) = match auto.len() {
+            0 => return String::new(),
+            1 => ("loads", "it as an ordinary skill"),
+            _ => ("load", "them as ordinary skills"),
+        };
         format!(
-            " {} load in every session only for people on xolkit 3.4 or later; older versions \
-             import them as ordinary skills.",
+            " {} {verb} in every session only for people on xolkit 3.4 or later; older versions \
+             import {them}.",
             auto.join(", ")
         )
     }
@@ -344,7 +347,7 @@ impl Shelf {
                  file to share those.",
                 local.join(", ")
             )
-        } + &Self::auto_note(&shared);
+        } + &Self::auto_note(&shared, false);
         window.push_notification(Notification::success(message), cx);
     }
 
@@ -353,7 +356,7 @@ impl Shelf {
         let shared = Shared::from_profile(&self.library, &self.settings().profiles[ix]);
         let link = format!("xolkit://import/{}", encode_code(&shared));
         cx.write_to_clipboard(ClipboardItem::new_string(link));
-        let message = format!("Copied the link.{}", Self::auto_note(&shared));
+        let message = format!("Copied the link.{}", Self::auto_note(&shared, false));
         window.push_notification(Notification::success(message), cx);
     }
 
@@ -364,7 +367,7 @@ impl Shelf {
         let library = self.library.clone();
         let dir = std::env::home_dir().unwrap_or_default();
         let file_name = format!("{}.xolkit", profile.name.replace(['/', '\\'], "-"));
-        let note = Self::auto_note(&shared);
+        let note = Self::auto_note(&shared, true);
         let path = cx.prompt_for_new_path(&dir, Some(&file_name));
         cx.spawn_in(window, async move |_, cx| {
             let Ok(Ok(Some(path))) = path.await else {

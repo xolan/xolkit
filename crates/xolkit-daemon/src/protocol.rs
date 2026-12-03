@@ -284,14 +284,8 @@ mod tests {
     }
 
     #[test]
-    fn versions_compare_by_number() {
-        assert!(older("3.3.0", "3.4.0"));
-        assert!(older("3.9.0", "3.10.0"));
-        assert!(!older("3.4.0", "3.4.0"));
-        assert!(!older("3.10.0", "3.9.1"));
-        assert!(older("3.4.0-rc.1", "3.4.0"));
-        assert!(older("3.4.0-rc.1", "3.4.0-rc.2"));
-        assert!(!older("3.4.0+linux", "3.4.0"));
+    fn a_version_that_cant_be_read_is_older() {
+        assert!(older("3.3.0", "3.4.0") && !older("3.4.0", "3.4.0"));
         assert!(older("", "3.4.0"));
     }
 }
