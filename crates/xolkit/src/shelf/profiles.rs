@@ -17,8 +17,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use xolkit_core::{
-    Agent, Downloads, Kind, Library, Pin, Profile, Shared, decode_code, encode_code, export_file,
-    fetch_import, import_steps, native_changes, native_steps, read_export,
+    Agent, Downloads, Kind, Library, Pin, Profile, Shared, SkillCopy, decode_code, encode_code,
+    export_file, fetch_import, import_steps, native_changes, native_steps, read_export, skill_copy,
 };
 
 use super::{Page, Selection, Shelf, cell, count, divider, list_body, matches, section};
@@ -529,10 +529,11 @@ impl Shelf {
 
     /// Shows what importing a profile installs, from where, then downloads and imports it.
     fn preview_import(&mut self, incoming: Incoming, window: &mut Window, cx: &mut Context<Self>) {
+        // What is on disk now, as confirming checks it against that.
+        let library = &Library::load(&self.env).unwrap_or_else(|_| self.library.clone());
         let mut incoming = incoming;
-        incoming.seen = skill_states(&self.library, &incoming.shared);
+        incoming.seen = skill_states(library, &incoming.shared);
         let shared = &incoming.shared;
-        let library = &self.library;
         // Everything that would run or install, in full: servers first, as they run commands,
         // then plugins, which can bring hooks and servers of their own, then skills. The list
         // scrolls. Every value the sharer typed is quoted, so none can pass for another line.
@@ -577,82 +578,58 @@ impl Shelf {
                 )
             });
         }
+        let place = |source: &str, folder: &str| {
+            if folder.is_empty() {
+                quoted(source)
+            } else {
+                quoted(&format!("{source}/{folder}"))
+            }
+        };
         for (name, item) in &shared.skills {
-            // A skill the code can't bring loads nowhere.
-            let missing =
-                item.is_local() && incoming.staged.is_none() && library.skill(name).is_none();
-            if item.auto && !missing {
-                // Your copy is the one that loads; say so unless it comes from where the
-                // sharer's does. Two skills from no repository are never known to be one.
-                let theirs = (!item.is_local()).then_some((&item.source, &item.folder));
-                let yours = library
-                    .lock
-                    .skills
-                    .get(name)
-                    .map(|pin| (&pin.source, &pin.folder));
-                let same = theirs.is_some() && yours == theirs;
-                let pin = library.lock.skills.get(name);
-                lines.push(match library.skill(name) {
-                    Some(_) if !same => {
+            let copy = skill_copy(library, name, item, incoming.staged.is_some());
+            if item.auto {
+                let always = "loads in every session, whatever you ask";
+                match &copy {
+                    SkillCopy::Missing => {}
+                    SkillCopy::Yours(pin) => {
                         let origin = match pin {
-                            Some(pin) if !pin.source.is_empty() => {
-                                let place = if pin.folder.is_empty() {
-                                    pin.source.clone()
-                                } else {
-                                    format!("{}/{}", pin.source, pin.folder)
-                                };
+                            Some(pin) => {
                                 let commit: String = pin.commit.chars().take(12).collect();
-                                format!("from {} at {commit}", quoted(&place))
+                                format!("from {} at {commit}", place(&pin.source, &pin.folder))
                             }
-                            _ => "added from your disk".to_owned(),
+                            None => "added from your disk".to_owned(),
                         };
-                        format!(
-                            "Skill {name}: your own copy ({origin}), not the sharer's, loads in \
-                             every session, whatever you ask"
-                        )
+                        lines.push(format!(
+                            "Skill {name}: your own copy ({origin}), not the sharer's, {always}"
+                        ));
                     }
-                    Some(_) if pin.is_some_and(|pin| !pin.commit.starts_with(&item.commit)) => {
-                        let commit: String = pin
-                            .map(|pin| pin.commit.chars().take(12).collect())
-                            .unwrap_or_default();
-                        let place = if item.folder.is_empty() {
-                            item.source.clone()
-                        } else {
-                            format!("{}/{}", item.source, item.folder)
-                        };
-                        format!(
-                            "Skill {name}: your copy of {} at {commit}, not the sharer's at {}, \
-                             loads in every session, whatever you ask",
-                            quoted(&place),
-                            item.commit
-                        )
-                    }
-                    _ => format!(
+                    SkillCopy::OtherCommit(commit) => lines.push(format!(
+                        "Skill {name}: your copy of {} at {commit}, not the sharer's at {}, \
+                         {always}",
+                        place(&item.source, &item.folder),
+                        item.commit
+                    )),
+                    SkillCopy::Same | SkillCopy::Theirs => lines.push(format!(
                         "Skill {name}: the agents it is on for load it in every session, \
                          whatever you ask"
-                    ),
-                });
-            }
-            lines.push(if library.skill(name).is_some() {
-                format!("Skill {name}: installed already")
-            } else if item.is_local() {
-                match incoming.staged {
-                    Some(_) => format!("Skill {name}: from the file"),
-                    None => format!(
-                        "Skill {name}: not in the code; it exists only on the sharer's computer"
-                    ),
+                    )),
                 }
-            } else {
-                let place = if item.folder.is_empty() {
-                    item.source.clone()
-                } else {
-                    format!("{}/{}", item.source, item.folder)
-                };
-                format!(
+            }
+            lines.push(match copy {
+                SkillCopy::Same | SkillCopy::OtherCommit(_) | SkillCopy::Yours(_) => {
+                    format!("Skill {name}: installed already")
+                }
+                SkillCopy::Missing => {
+                    format!(
+                        "Skill {name}: not in the code; it exists only on the sharer's computer"
+                    )
+                }
+                SkillCopy::Theirs if item.is_local() => format!("Skill {name}: from the file"),
+                SkillCopy::Theirs => format!(
                     "Skill {name}: download {} at {}",
-                    quoted(&place),
+                    place(&item.source, &item.folder),
                     item.commit
-                )
+                ),
             });
         }
 
@@ -703,28 +680,32 @@ impl Shelf {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    // What is installed now, not when the preview was drawn: if a skill it
-                    // reuses changed since, the import would turn on a copy not shown.
-                    let library = Library::load(&env)?;
-                    anyhow::ensure!(
-                        skill_states(&library, &incoming.shared) == incoming.seen,
-                        "your skills changed since the preview; open the import again to see \
-                         what it would do now"
-                    );
-                    let token = settings::github_token(access, &env).ok().flatten();
-                    let downloads: Downloads =
-                        fetch_import(&env, &library, &incoming.shared, token.as_deref())?;
-                    let steps = import_steps(
-                        &env,
-                        &library,
-                        &incoming.shared,
-                        &downloads,
-                        incoming.staged.as_deref(),
-                    );
-                    let result = steps.and_then(|steps| settings::execute(&client, steps));
-                    if result.is_err() {
-                        downloads.discard();
-                    }
+                    let result = (|| {
+                        // What is installed now, not when the preview was drawn: if a skill it
+                        // reuses changed since, the import would turn on a copy not shown.
+                        let library = Library::load(&env)?;
+                        anyhow::ensure!(
+                            skill_states(&library, &incoming.shared) == incoming.seen,
+                            "your skills changed since the preview; open the import again to \
+                             see what it would do now"
+                        );
+                        let token = settings::github_token(access, &env).ok().flatten();
+                        let downloads: Downloads =
+                            fetch_import(&env, &library, &incoming.shared, token.as_deref())?;
+                        let steps = import_steps(
+                            &env,
+                            &library,
+                            &incoming.shared,
+                            &downloads,
+                            incoming.staged.as_deref(),
+                        );
+                        let result = steps.and_then(|steps| settings::execute(&client, steps));
+                        if result.is_err() {
+                            downloads.discard();
+                        }
+                        result
+                    })();
+                    // Whatever happened: the file's skills are installed or not needed.
                     if let Some(staged) = &incoming.staged {
                         let _ = std::fs::remove_dir_all(staged);
                     }
