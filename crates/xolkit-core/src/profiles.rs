@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::Agent;
 
@@ -38,6 +39,9 @@ pub struct Profile {
     /// waiting for a task that matches them. They reach only agents the skill is on for.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub auto: BTreeSet<String>,
+    /// Fields of later versions, kept as they are, so saving here doesn't drop them.
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
 }
 
 impl Profile {
@@ -221,5 +225,9 @@ mod tests {
             })
         );
         assert_eq!(serde_json::from_value::<Profile>(json).unwrap(), profile);
+        // A field of a later version survives a save here.
+        let later = serde_json::json!({"name": "p", "agents": [], "later": {"x": 1}});
+        let profile = serde_json::from_value::<Profile>(later.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&profile).unwrap(), later);
     }
 }

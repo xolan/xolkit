@@ -6,11 +6,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use interprocess::local_socket::Stream;
-use xolkit_core::{Action, Env};
+use xolkit_core::{Action, Env, SETTINGS_SCHEMA};
 
 use crate::ipc;
-use xolkit_core::SETTINGS_SCHEMA;
-
 use crate::protocol::{Hello, Request, Response, Status};
 
 /// How many times a request goes to a daemon that says it is stopping before giving up.

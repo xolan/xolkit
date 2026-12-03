@@ -49,9 +49,17 @@ impl Request {
                 _ => false,
             })
         }
+        // Every request by name, so a new one that carries actions can't slip past.
         match self {
             Request::Execute { actions } | Request::SaveServer { actions, .. } => any(actions),
-            _ => false,
+            Request::Status
+            | Request::SetSecret { .. }
+            | Request::RestartServer { .. }
+            | Request::StopServer { .. }
+            | Request::SignIn { .. }
+            | Request::SignOut { .. }
+            | Request::Disconnect { .. }
+            | Request::Shutdown => false,
         }
     }
 }
