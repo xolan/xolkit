@@ -560,11 +560,22 @@ impl Shelf {
                     .get(name)
                     .map(|pin| (&pin.source, &pin.folder));
                 let same = theirs.is_some() && yours == theirs;
+                let pin = library.lock.skills.get(name);
                 lines.push(match library.skill(name) {
                     Some(_) if !same => format!(
                         "Skill {name}: your own copy, not the sharer's, loads in every session, \
                          whatever you ask"
                     ),
+                    Some(_) if pin.is_some_and(|pin| !pin.commit.starts_with(&item.commit)) => {
+                        let commit: String = pin
+                            .map(|pin| pin.commit.chars().take(12).collect())
+                            .unwrap_or_default();
+                        format!(
+                            "Skill {name}: your copy at {commit}, not the sharer's at {}, loads \
+                             in every session, whatever you ask",
+                            item.commit
+                        )
+                    }
                     _ => format!(
                         "Skill {name}: the agents it is on for load it in every session, \
                          whatever you ask"

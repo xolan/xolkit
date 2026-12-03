@@ -86,11 +86,8 @@ impl Client {
         if !read_only && self.connection.is_some() && self.send(&Request::Status).is_err() {
             self.connection = None;
         }
-        // Only these carry settings an older daemon could drop.
-        if matches!(
-            request,
-            Request::Execute { .. } | Request::SaveServer { .. }
-        ) {
+        // Only settings can carry what an older daemon would drop.
+        if request.saves_settings() {
             self.check_version()?;
         }
         let had_connection = self.connection.is_some();

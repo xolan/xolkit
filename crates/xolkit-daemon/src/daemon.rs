@@ -840,7 +840,7 @@ impl Daemon {
                 return Ok(());
             }
             let response = match serde_json::from_str::<Request>(&line) {
-                Ok(request) if older_app && saves_settings(&request) => Response::Error {
+                Ok(request) if older_app && request.saves_settings() => Response::Error {
                     message: format!(
                         "this xolkit window is older than the daemon ({ours}) and would erase \
                          settings it doesn't know; close it and open xolkit again"
@@ -873,17 +873,6 @@ impl Daemon {
         }
         idle
     }
-}
-
-/// Whether the request saves the settings.
-fn saves_settings(request: &Request) -> bool {
-    let actions = match request {
-        Request::Execute { actions } | Request::SaveServer { actions, .. } => actions,
-        _ => return false,
-    };
-    actions
-        .iter()
-        .any(|action| matches!(action, xolkit_core::Action::SaveSettings { .. }))
 }
 
 /// Whether the process `pid` still runs, and isn't a zombie. Elsewhere than on Unix the daemon

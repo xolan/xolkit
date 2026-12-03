@@ -38,6 +38,24 @@ impl Hello {
     }
 }
 
+impl Request {
+    /// Whether the request saves the settings, which a daemon or app of another version may
+    /// not fully know.
+    pub(crate) fn saves_settings(&self) -> bool {
+        fn any(actions: &[Action]) -> bool {
+            actions.iter().any(|action| match action {
+                Action::SaveSettings { .. } => true,
+                Action::ReplaceDir { steps, .. } => any(steps),
+                _ => false,
+            })
+        }
+        match self {
+            Request::Execute { actions } | Request::SaveServer { actions, .. } => any(actions),
+            _ => false,
+        }
+    }
+}
+
 /// Whether version `a` comes before version `b` by SemVer precedence, as in `3.3.0` before
 /// `3.10.0` and `3.4.0-rc.1` before `3.4.0`. A version that can't be read comes first.
 pub(crate) fn older(a: &str, b: &str) -> bool {
