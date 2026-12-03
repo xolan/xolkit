@@ -609,7 +609,12 @@ impl Shelf {
                         place(&item.source, &item.folder),
                         item.commit
                     )),
-                    SkillCopy::Same | SkillCopy::Theirs => lines.push(format!(
+                    SkillCopy::Same => lines.push(format!(
+                        "Skill {name}: your copy of {} at {}, the sharer's, {always}",
+                        place(&item.source, &item.folder),
+                        item.commit
+                    )),
+                    SkillCopy::Theirs => lines.push(format!(
                         "Skill {name}: the agents it is on for load it in every session, \
                          whatever you ask"
                     )),
