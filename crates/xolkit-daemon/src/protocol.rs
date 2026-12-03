@@ -38,18 +38,14 @@ impl Hello {
     }
 }
 
-/// Whether version `a` comes before version `b`, as in `3.3.0` before `3.10.0`, and
-/// `3.4.0-rc.1` before `3.4.0`.
+/// Whether version `a` comes before version `b` by SemVer precedence, as in `3.3.0` before
+/// `3.10.0` and `3.4.0-rc.1` before `3.4.0`. A version that can't be read comes first.
 pub(crate) fn older(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> (Vec<u64>, bool) {
-        let (core, pre) = v
-            .split_once('-')
-            .map_or((v, false), |(core, _)| (core, true));
-        let numbers = core.split('.').map(|p| p.parse().unwrap_or(0)).collect();
-        // A release comes after its prereleases.
-        (numbers, !pre)
-    };
-    parts(a) < parts(b)
+    match (semver::Version::parse(a), semver::Version::parse(b)) {
+        (Ok(a), Ok(b)) => a.cmp_precedence(&b).is_lt(),
+        (Err(_), Ok(_)) => true,
+        _ => false,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -294,6 +290,8 @@ mod tests {
         assert!(!older("3.4.0", "3.4.0"));
         assert!(!older("3.10.0", "3.9.1"));
         assert!(older("3.4.0-rc.1", "3.4.0"));
-        assert!(!older("3.4.0", "3.3.9-rc.1"));
+        assert!(older("3.4.0-rc.1", "3.4.0-rc.2"));
+        assert!(!older("3.4.0+linux", "3.4.0"));
+        assert!(older("", "3.4.0"));
     }
 }

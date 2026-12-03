@@ -311,6 +311,25 @@ impl Shelf {
         );
     }
 
+    /// What a share says about its always-on skills: versions before 3.4 import them as
+    /// ordinary skills, without a word.
+    fn auto_note(shared: &Shared) -> String {
+        let auto: Vec<&str> = shared
+            .skills
+            .iter()
+            .filter(|(_, item)| item.auto)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if auto.is_empty() {
+            return String::new();
+        }
+        format!(
+            " {} load in every session only for people on xolkit 3.4 or later; older versions \
+             import them as ordinary skills.",
+            auto.join(", ")
+        )
+    }
+
     /// Copies the profile's code to the clipboard.
     fn copy_code(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let shared = Shared::from_profile(&self.library, &self.settings().profiles[ix]);
@@ -318,14 +337,14 @@ impl Shelf {
         cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
         let local = shared.local_skills();
         let message = if local.is_empty() {
-            format!("Copied the code ({} characters)", code.len())
+            format!("Copied the code ({} characters).", code.len())
         } else {
             format!(
                 "Copied the code. It leaves out {}, which exist only on this computer; export a \
                  file to share those.",
                 local.join(", ")
             )
-        };
+        } + &Self::auto_note(&shared);
         window.push_notification(Notification::success(message), cx);
     }
 
@@ -334,7 +353,8 @@ impl Shelf {
         let shared = Shared::from_profile(&self.library, &self.settings().profiles[ix]);
         let link = format!("xolkit://import/{}", encode_code(&shared));
         cx.write_to_clipboard(ClipboardItem::new_string(link));
-        window.push_notification(Notification::success("Copied the link"), cx);
+        let message = format!("Copied the link.{}", Self::auto_note(&shared));
+        window.push_notification(Notification::success(message), cx);
     }
 
     /// Saves the profile as a `.xolkit` file, with its local-only skills.
@@ -344,6 +364,7 @@ impl Shelf {
         let library = self.library.clone();
         let dir = std::env::home_dir().unwrap_or_default();
         let file_name = format!("{}.xolkit", profile.name.replace(['/', '\\'], "-"));
+        let note = Self::auto_note(&shared);
         let path = cx.prompt_for_new_path(&dir, Some(&file_name));
         cx.spawn_in(window, async move |_, cx| {
             let Ok(Ok(Some(path))) = path.await else {
@@ -357,7 +378,7 @@ impl Shelf {
                 .await;
             cx.update(|window, cx| match result {
                 Ok(()) => window.push_notification(
-                    Notification::success(format!("Saved {}", path.display())),
+                    Notification::success(format!("Saved {}.{note}", path.display())),
                     cx,
                 ),
                 Err(e) => window.push_notification(Notification::error(format!("{e:#}")), cx),
@@ -541,7 +562,10 @@ impl Shelf {
                         "Skill {name}: your own copy, not the sharer's, loads in every session, \
                          whatever you ask"
                     ),
-                    _ => format!("Skill {name}: agents load it in every session, whatever you ask"),
+                    _ => format!(
+                        "Skill {name}: the agents it is on for load it in every session, \
+                         whatever you ask"
+                    ),
                 });
             }
             lines.push(if library.skill(name).is_some() {

@@ -8684,6 +8684,7 @@ dependencies = [
  "libc",
  "reqwest",
  "rmcp",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
