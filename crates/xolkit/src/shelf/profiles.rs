@@ -17,8 +17,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use xolkit_core::{
-    Agent, Downloads, Kind, Profile, Shared, decode_code, encode_code, export_file, fetch_import,
-    import_steps, native_changes, native_steps, read_export,
+    Agent, Downloads, Kind, Library, Pin, Profile, Shared, decode_code, encode_code, export_file,
+    fetch_import, import_steps, native_changes, native_steps, read_export,
 };
 
 use super::{Page, Selection, Shelf, cell, count, divider, list_body, matches, section};
@@ -45,6 +45,26 @@ struct Incoming {
     shared: Shared,
     /// Where a `.xolkit` file's local skills were unpacked.
     staged: Option<PathBuf>,
+    /// The profile's skills as installed when the preview was shown.
+    seen: Vec<SkillState>,
+}
+
+/// A skill of a shared profile as installed here: whether it is, and where it came from.
+type SkillState = (String, bool, Option<Pin>);
+
+fn skill_states(library: &Library, shared: &Shared) -> Vec<SkillState> {
+    shared
+        .skills
+        .keys()
+        .map(|name| {
+            let installed = library.skill(name).is_some();
+            (
+                name.clone(),
+                installed,
+                library.lock.skills.get(name).cloned(),
+            )
+        })
+        .collect()
 }
 
 impl Shelf {
@@ -404,6 +424,7 @@ impl Shelf {
                     Incoming {
                         shared,
                         staged: None,
+                        seen: Vec::new(),
                     },
                     window,
                     cx,
@@ -441,7 +462,11 @@ impl Shelf {
                         match decode_code(&code) {
                             Ok(shared) => {
                                 // After this dialog closes.
-                                let incoming = Incoming { shared, staged: None };
+                                let incoming = Incoming {
+                                    shared,
+                                    staged: None,
+                                    seen: Vec::new(),
+                                };
                                 let shelf = shelf.clone();
                                 window.defer(cx, move |window, cx| {
                                     shelf.update(cx, |shelf, cx| {
@@ -490,6 +515,7 @@ impl Shelf {
                     Incoming {
                         shared,
                         staged: Some(staged),
+                        seen: Vec::new(),
                     },
                     window,
                     cx,
@@ -503,6 +529,8 @@ impl Shelf {
 
     /// Shows what importing a profile installs, from where, then downloads and imports it.
     fn preview_import(&mut self, incoming: Incoming, window: &mut Window, cx: &mut Context<Self>) {
+        let mut incoming = incoming;
+        incoming.seen = skill_states(&self.library, &incoming.shared);
         let shared = &incoming.shared;
         let library = &self.library;
         // Everything that would run or install, in full: servers first, as they run commands,
@@ -667,7 +695,6 @@ impl Shelf {
 
     fn import(&mut self, incoming: Incoming, window: &mut Window, cx: &mut Context<Self>) {
         let env = self.env.clone();
-        let library = self.library.clone();
         let access = self.settings().github;
         let client = settings::client(cx);
         self.busy = true;
@@ -676,6 +703,14 @@ impl Shelf {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    // What is installed now, not when the preview was drawn: if a skill it
+                    // reuses changed since, the import would turn on a copy not shown.
+                    let library = Library::load(&env)?;
+                    anyhow::ensure!(
+                        skill_states(&library, &incoming.shared) == incoming.seen,
+                        "your skills changed since the preview; open the import again to see \
+                         what it would do now"
+                    );
                     let token = settings::github_token(access, &env).ok().flatten();
                     let downloads: Downloads =
                         fetch_import(&env, &library, &incoming.shared, token.as_deref())?;

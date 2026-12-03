@@ -195,28 +195,26 @@ mod tests {
         let env = Env::at(home.path());
         std::fs::create_dir_all(env.run_dir()).unwrap();
         let listener = UnixListener::bind(env.run_dir().join("daemon.sock")).unwrap();
+        // Hands back the first change it is sent.
         let old_daemon = std::thread::spawn(move || {
-            let mut heard = Vec::new();
             // The client connects again after a refusal: one connection after another.
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
                 let mut writer = stream.try_clone().unwrap();
                 for line in BufReader::new(stream).lines().skip(1) {
                     let request: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
-                    let kind = request["request"].as_str().unwrap().to_owned();
-                    let answer = if kind == "status" {
+                    let answer = if request["request"] == "status" {
                         r#"{"response":"status","pid":1,"version":"3.3.0","started":0,"idleMinutes":10,"sessions":[],"servers":[],"events":[]}"#
                     } else {
                         r#"{"response":"ok"}"#
                     };
                     writeln!(writer, "{answer}").unwrap();
-                    heard.push(kind);
-                    if heard.last().is_some_and(|k| k == "execute") {
-                        return heard;
+                    if request["request"] == "execute" {
+                        return request;
                     }
                 }
             }
-            heard
+            unreachable!("the client stopped connecting")
         });
         let mut client = Client::new(env, Path::new("/bin/false"));
         let save = vec![Action::SaveSettings {
@@ -227,12 +225,11 @@ mod tests {
             refused.contains("restart it under Connections"),
             "{refused}"
         );
-        client.execute(Vec::new()).unwrap();
-        let heard = old_daemon.join().unwrap();
-        assert_eq!(
-            heard.iter().filter(|k| *k == "execute").count(),
-            1,
-            "{heard:?}"
-        );
+        let remove = Action::Remove {
+            path: home.path().join("gone"),
+        };
+        client.execute(vec![remove.clone()]).unwrap();
+        let first = old_daemon.join().unwrap();
+        assert_eq!(first["actions"], serde_json::json!([remove]));
     }
 }
