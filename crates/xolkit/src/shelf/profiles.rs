@@ -527,11 +527,17 @@ impl Shelf {
         }
         for (name, item) in &shared.skills {
             if item.auto {
-                // Your copy is the one that loads; say so when it isn't the sharer's.
-                let theirs = (!item.source.is_empty()).then_some(item.source.as_str());
-                let yours = library.lock.skills.get(name).map(|pin| pin.source.as_str());
+                // Your copy is the one that loads; say so unless it comes from where the
+                // sharer's does. Two skills from no repository are never known to be one.
+                let theirs = (!item.is_local()).then_some((&item.source, &item.folder));
+                let yours = library
+                    .lock
+                    .skills
+                    .get(name)
+                    .map(|pin| (&pin.source, &pin.folder));
+                let same = theirs.is_some() && yours == theirs;
                 lines.push(match library.skill(name) {
-                    Some(_) if yours != theirs => format!(
+                    Some(_) if !same => format!(
                         "Skill {name}: your own copy, not the sharer's, loads in every session, \
                          whatever you ask"
                     ),
