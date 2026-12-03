@@ -137,6 +137,9 @@ pub struct Shelf {
     found: BTreeMap<Agent, PathBuf>,
     load_error: Option<SharedString>,
     loading: bool,
+    /// A `xolkit://` link the app was opened with, previewed once the library has loaded, so
+    /// the preview shows what the import will do with the skills already installed.
+    pending_import: Option<String>,
     busy: bool,
     selected: Option<Selection>,
     /// SKILL.md of the selected skill or download, without its frontmatter.
@@ -236,6 +239,7 @@ impl Shelf {
             found: BTreeMap::new(),
             load_error: None,
             loading: false,
+            pending_import: import,
             busy: false,
             selected: None,
             skill_md: SharedString::default(),
@@ -281,9 +285,6 @@ impl Shelf {
         shelf.check_app_update(cx);
         shelf.check_token(cx);
         shelf.keep_daemon(cx);
-        if let Some(link) = import {
-            shelf.open_import_dialog(Some(link), window, cx);
-        }
         shelf
     }
 
@@ -1055,7 +1056,19 @@ impl Shelf {
 }
 
 impl Render for Shelf {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.loading
+            && self.load_error.is_none()
+            && let Some(link) = self.pending_import.take()
+        {
+            // After this frame: a dialog needs the window's root drawn first.
+            let shelf = cx.entity();
+            window.defer(cx, move |window, cx| {
+                shelf.update(cx, |this, cx| {
+                    this.open_import_dialog(Some(link), window, cx)
+                })
+            });
+        }
         let content = match &self.load_error {
             Some(error) => empty_state(
                 IconName::CircleAlert,
