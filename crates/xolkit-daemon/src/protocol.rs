@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use xolkit_core::{Action, Agent};
+use xolkit_core::{Action, Agent, SETTINGS_SCHEMA};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -22,25 +22,25 @@ pub enum Hello {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<Parent>,
     },
-    /// The app. Apps before 3.4 say no version.
+    /// The app, with the settings schema it knows. Apps before 3.4 say none.
     Control {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        version: Option<String>,
+        schema: Option<u32>,
     },
 }
 
 impl Hello {
-    /// The app's hello, with this program's version.
+    /// The app's hello, with this program's settings schema.
     pub fn control() -> Hello {
         Hello::Control {
-            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            schema: Some(SETTINGS_SCHEMA),
         }
     }
 }
 
 impl Request {
-    /// Whether the request saves the settings, which a daemon or app of another version may
-    /// not fully know.
+    /// Whether the request saves the settings, which a daemon or app of an older settings
+    /// schema would not fully know.
     pub(crate) fn saves_settings(&self) -> bool {
         fn any(actions: &[Action]) -> bool {
             actions.iter().any(|action| match action {
@@ -53,16 +53,6 @@ impl Request {
             Request::Execute { actions } | Request::SaveServer { actions, .. } => any(actions),
             _ => false,
         }
-    }
-}
-
-/// Whether version `a` comes before version `b` by SemVer precedence, as in `3.3.0` before
-/// `3.10.0` and `3.4.0-rc.1` before `3.4.0`. A version that can't be read comes first.
-pub(crate) fn older(a: &str, b: &str) -> bool {
-    match (semver::Version::parse(a), semver::Version::parse(b)) {
-        (Ok(a), Ok(b)) => a.cmp_precedence(&b).is_lt(),
-        (Err(_), Ok(_)) => true,
-        _ => false,
     }
 }
 
@@ -147,6 +137,9 @@ pub enum Response {
 pub struct Status {
     pub pid: u32,
     pub version: String,
+    /// The settings schema it knows; `0` from a daemon before 3.4.
+    #[serde(default)]
+    pub schema: u32,
     /// Seconds since the Unix epoch.
     pub started: u64,
     pub idle_minutes: u64,
@@ -287,7 +280,7 @@ mod tests {
     fn app_hellos_work_across_versions() {
         // An app before 3.4 says no version.
         let old = serde_json::from_str::<Hello>(r#"{"kind":"control"}"#).unwrap();
-        assert_eq!(old, Hello::Control { version: None });
+        assert_eq!(old, Hello::Control { schema: None });
         // A daemon before 3.4, whose `Control` had no fields, still takes the new hello.
         #[derive(Deserialize)]
         #[serde(tag = "kind", rename_all = "camelCase")]
@@ -299,11 +292,5 @@ mod tests {
             serde_json::from_str::<OldHello>(&line).unwrap(),
             OldHello::Control
         ));
-    }
-
-    #[test]
-    fn a_version_that_cant_be_read_is_older() {
-        assert!(older("3.3.0", "3.4.0") && !older("3.4.0", "3.4.0"));
-        assert!(older("", "3.4.0"));
     }
 }

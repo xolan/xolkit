@@ -9,7 +9,9 @@ use interprocess::local_socket::Stream;
 use xolkit_core::{Action, Env};
 
 use crate::ipc;
-use crate::protocol::{Hello, Request, Response, Status, older};
+use xolkit_core::SETTINGS_SCHEMA;
+
+use crate::protocol::{Hello, Request, Response, Status};
 
 /// How many times a request goes to a daemon that says it is stopping before giving up.
 const STOPPING_RETRIES: usize = 5;
@@ -58,6 +60,10 @@ impl Client {
                 Response::Stopping => {
                     self.connection = None;
                     std::thread::sleep(Duration::from_millis(200));
+                    // Another daemon answers next, perhaps an older one.
+                    if request.saves_settings() {
+                        self.check_version()?;
+                    }
                 }
                 response => return Ok(response),
             }
@@ -104,24 +110,24 @@ impl Client {
         }
     }
 
-    /// Refuses to send a change to a daemon older than this program, still running for agent
-    /// sessions after an upgrade: it would drop what it doesn't know, such as settings added
-    /// since, and answer that all went well. A newer daemon is let be: going back to an older
-    /// app loses what it doesn't know either way.
+    /// Refuses to save settings through a daemon of an older settings schema, still running for
+    /// agent sessions after an upgrade: it would drop what it doesn't know and answer that all
+    /// went well. A newer daemon is let be: going back to an older app loses what it doesn't
+    /// know either way.
     fn check_version(&mut self) -> Result<()> {
         if self.connection.is_some() && self.current {
             return Ok(());
         }
-        let version = match self.send(&Request::Status) {
-            Ok(Response::Status(status)) => status.version,
-            Ok(_) => String::new(),
+        let (version, schema) = match self.send(&Request::Status) {
+            Ok(Response::Status(status)) => (status.version, status.schema),
+            Ok(_) => (String::new(), 0),
             Err(e) => {
                 self.connection = None;
                 return Err(e);
             }
         };
         let ours = env!("CARGO_PKG_VERSION");
-        if older(&version, ours) {
+        if schema < SETTINGS_SCHEMA {
             self.connection = None;
             bail!(
                 "the xolkit daemon running ({version}) is older than the app ({ours}) and \

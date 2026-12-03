@@ -22,7 +22,7 @@ use xolkit_core::{
 
 use crate::gateway::{Gateway, Notice};
 use crate::ipc;
-use crate::protocol::{Event, Hello, Parent, Request, Response, SessionStatus, Status, now, older};
+use crate::protocol::{Event, Hello, Parent, Request, Response, SessionStatus, Status, now};
 use crate::session::{SEPARATOR, Session};
 
 /// Most files of one plugin the watcher looks at.
@@ -307,6 +307,7 @@ impl Daemon {
         Status {
             pid: std::process::id(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
+            schema: xolkit_core::SETTINGS_SCHEMA,
             started: self.started,
             idle_minutes: self.library().settings.idle_minutes,
             session_idle_minutes: Some(self.library().settings.session_idle_minutes),
@@ -622,7 +623,7 @@ impl Daemon {
                 self.serve_session((reader, send), agent, pid, cwd, parent, handshake)
                     .await
             }
-            Hello::Control { version } => {
+            Hello::Control { schema } => {
                 // Counted under the sessions' lock, as sessions register, so a daemon that has
                 // decided to stop starts no more work for the app either.
                 let refused = {
@@ -654,7 +655,7 @@ impl Daemon {
                     send.flush().await?;
                     return Ok(());
                 }
-                let result = self.serve_control(reader, send, version).await;
+                let result = self.serve_control(reader, send, schema).await;
                 // Active until the last moment the app was there, before it stops counting.
                 *self.last_active.lock().unwrap() = Instant::now();
                 self.controls.fetch_sub(1, Ordering::SeqCst);
@@ -823,12 +824,12 @@ impl Daemon {
         self: &Arc<Self>,
         mut reader: BufReader<ReadHalf<Stream>>,
         mut writer: WriteHalf<Stream>,
-        app_version: Option<String>,
+        app_schema: Option<u32>,
     ) -> Result<()> {
         let ours = env!("CARGO_PKG_VERSION");
-        // An app older than the daemon would save settings without what it doesn't know, such
-        // as settings added since, and so erase them.
-        let older_app = app_version.is_none_or(|v| older(&v, ours));
+        // An app of an older settings schema would save settings without what it doesn't know,
+        // and so erase it.
+        let older_app = app_schema.unwrap_or(0) < xolkit_core::SETTINGS_SCHEMA;
         let mut line = String::new();
         loop {
             line.clear();
