@@ -229,7 +229,7 @@ pub fn router_skill(catalogue: &Catalogue) -> String {
     let auto = if catalogue.auto.is_empty() {
         String::new()
     } else if names.len() <= DESCRIPTION_LIMIT / 4 {
-        format!("First, in every session, load and follow: {names}. ")
+        format!("First, in every session, call `load_skill` for: {names}. ")
     } else {
         "First, in every session, read this skill for the skills to load and follow. ".to_owned()
     };
@@ -373,14 +373,17 @@ mod tests {
         assert!(always < text.find("Skills:").unwrap(), "{text}");
         assert!(text.contains("session, alongside any other skill you load: `deploy`."));
         let router = router_skill(&claude);
-        assert!(router.contains("load and follow: `deploy`."), "{router}");
+        assert!(
+            router.contains("call `load_skill` for: `deploy`."),
+            "{router}"
+        );
         assert!(router.contains(&always_on(&claude.auto)));
         assert_eq!(code_names(&["a`b".into(), "c".into()]), "`` a`b ``, `c`");
         // Codex doesn't have deploy on, so it isn't told to load it.
         let codex = catalogue(&library, &Agent::Codex);
         assert!(codex.auto.is_empty());
         assert!(!codex.instructions().contains("Always on"));
-        assert!(!router_skill(&codex).contains("start of every session"));
+        assert!(!router_skill(&codex).contains("every session"));
     }
 
     #[test]

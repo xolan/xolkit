@@ -92,7 +92,11 @@ impl Client {
         if !read_only && self.connection.is_some() && self.send(&Request::Status).is_err() {
             self.connection = None;
         }
-        if !read_only && !matches!(request, Request::Shutdown) {
+        // Only these carry settings an older daemon could drop.
+        if matches!(
+            request,
+            Request::Execute { .. } | Request::SaveServer { .. }
+        ) {
             self.check_version()?;
         }
         let had_connection = self.connection.is_some();
@@ -111,7 +115,8 @@ impl Client {
 
     /// Refuses to send a change to a daemon older than this program, still running for agent
     /// sessions after an upgrade: it would drop what it doesn't know, such as settings added
-    /// since, and answer that all went well.
+    /// since, and answer that all went well. A newer daemon is let be: going back to an older
+    /// app loses what it doesn't know either way.
     fn check_version(&mut self) -> Result<()> {
         if self.connection.is_some() && self.current {
             return Ok(());
