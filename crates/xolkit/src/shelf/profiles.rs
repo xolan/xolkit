@@ -562,10 +562,24 @@ impl Shelf {
                 let same = theirs.is_some() && yours == theirs;
                 let pin = library.lock.skills.get(name);
                 lines.push(match library.skill(name) {
-                    Some(_) if !same => format!(
-                        "Skill {name}: your own copy, not the sharer's, loads in every session, \
-                         whatever you ask"
-                    ),
+                    Some(_) if !same => {
+                        let origin = match pin {
+                            Some(pin) if !pin.source.is_empty() => {
+                                let place = if pin.folder.is_empty() {
+                                    pin.source.clone()
+                                } else {
+                                    format!("{}/{}", pin.source, pin.folder)
+                                };
+                                let commit: String = pin.commit.chars().take(12).collect();
+                                format!("from {} at {commit}", quoted(&place))
+                            }
+                            _ => "added from your disk".to_owned(),
+                        };
+                        format!(
+                            "Skill {name}: your own copy ({origin}), not the sharer's, loads in \
+                             every session, whatever you ask"
+                        )
+                    }
                     Some(_) if pin.is_some_and(|pin| !pin.commit.starts_with(&item.commit)) => {
                         let commit: String = pin
                             .map(|pin| pin.commit.chars().take(12).collect())

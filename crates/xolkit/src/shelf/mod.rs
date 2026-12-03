@@ -276,14 +276,6 @@ impl Shelf {
             focus: cx.focus_handle(),
             _subscriptions: vec![subscription],
         };
-        // Another window may have changed the settings meanwhile; a change made here from
-        // older ones would undo it.
-        let activation = cx.observe_window_activation(window, |this: &mut Shelf, window, cx| {
-            if window.is_window_active() && !this.busy {
-                this.reload(cx);
-            }
-        });
-        shelf._subscriptions.push(activation);
         shelf.focus.focus(window, cx);
         shelf.reload(cx);
         shelf.check_app_update(cx);
