@@ -584,9 +584,15 @@ impl Shelf {
                         let commit: String = pin
                             .map(|pin| pin.commit.chars().take(12).collect())
                             .unwrap_or_default();
+                        let place = if item.folder.is_empty() {
+                            item.source.clone()
+                        } else {
+                            format!("{}/{}", item.source, item.folder)
+                        };
                         format!(
-                            "Skill {name}: your copy at {commit}, not the sharer's at {}, loads \
-                             in every session, whatever you ask",
+                            "Skill {name}: your copy of {} at {commit}, not the sharer's at {}, \
+                             loads in every session, whatever you ask",
+                            quoted(&place),
                             item.commit
                         )
                     }

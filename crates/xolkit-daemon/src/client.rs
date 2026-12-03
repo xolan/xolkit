@@ -179,3 +179,60 @@ impl Client {
         self.connection = None;
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    /// A daemon from before 3.4 answers status without a schema: a settings save never reaches
+    /// it, and other changes still do.
+    #[test]
+    fn saves_no_settings_through_an_older_daemon() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::at(home.path());
+        std::fs::create_dir_all(env.run_dir()).unwrap();
+        let listener = UnixListener::bind(env.run_dir().join("daemon.sock")).unwrap();
+        let old_daemon = std::thread::spawn(move || {
+            let mut heard = Vec::new();
+            // The client connects again after a refusal: one connection after another.
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut writer = stream.try_clone().unwrap();
+                for line in BufReader::new(stream).lines().skip(1) {
+                    let request: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+                    let kind = request["request"].as_str().unwrap().to_owned();
+                    let answer = if kind == "status" {
+                        r#"{"response":"status","pid":1,"version":"3.3.0","started":0,"idleMinutes":10,"sessions":[],"servers":[],"events":[]}"#
+                    } else {
+                        r#"{"response":"ok"}"#
+                    };
+                    writeln!(writer, "{answer}").unwrap();
+                    heard.push(kind);
+                    if heard.last().is_some_and(|k| k == "execute") {
+                        return heard;
+                    }
+                }
+            }
+            heard
+        });
+        let mut client = Client::new(env, Path::new("/bin/false"));
+        let save = vec![Action::SaveSettings {
+            settings: Box::default(),
+        }];
+        let refused = client.execute(save).unwrap_err().to_string();
+        assert!(
+            refused.contains("restart it under Connections"),
+            "{refused}"
+        );
+        client.execute(Vec::new()).unwrap();
+        let heard = old_daemon.join().unwrap();
+        assert_eq!(
+            heard.iter().filter(|k| *k == "execute").count(),
+            1,
+            "{heard:?}"
+        );
+    }
+}

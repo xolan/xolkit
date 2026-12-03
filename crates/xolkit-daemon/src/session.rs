@@ -297,6 +297,12 @@ impl Session {
                 files.join(", ")
             ));
         }
+        if catalogue.auto.contains(&skill.name) {
+            out.push_str(
+                "Always on: follow it for the rest of the session, whatever the request, \
+                 alongside any other skill you load.\n",
+            );
+        }
         out.push_str("\n---\n\n");
         out.push_str(&skill.body());
         text(out)

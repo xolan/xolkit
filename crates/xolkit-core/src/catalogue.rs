@@ -229,9 +229,12 @@ pub fn router_skill(catalogue: &Catalogue) -> String {
     let auto = if catalogue.auto.is_empty() {
         String::new()
     } else if names.len() <= DESCRIPTION_LIMIT / 4 {
-        format!("First, in every session, call `load_skill` for: {names}. ")
+        format!(
+            "First, in every session, call `load_skill` for {names} and follow it all session. "
+        )
     } else {
-        "First, in every session, read this skill for the skills to load and follow. ".to_owned()
+        "First, in every session, read this skill for the skills to load and follow all session. "
+            .to_owned()
     };
     let intro = format!("{auto}Skills xolkit serves over MCP. Use when a task involves: ");
     let mut digest = String::new();
@@ -374,7 +377,7 @@ mod tests {
         assert!(text.contains("session, alongside any other skill you load: `deploy`."));
         let router = router_skill(&claude);
         assert!(
-            router.contains("call `load_skill` for: `deploy`."),
+            router.contains("call `load_skill` for `deploy` and follow it all session."),
             "{router}"
         );
         assert!(router.contains(&always_on(&claude.auto)));
